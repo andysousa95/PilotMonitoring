@@ -203,7 +203,7 @@ CHECKLISTS = {
         ("BARO REF", "SET (BOTH)"),
         ("SEAT BELTS", "ON"),
         ("MINIMUM", "___"),
-        ("AUTO BREAK", "___"),
+        ("AUTO BRAKE", "___"),
         ("ENG MODE SEL", "AS RQRD"),
     ],
     "landing": [
@@ -331,7 +331,7 @@ def setar_altitude_ou_fl(valor, eh_fl=True):
 
 
 # ==========================================
-# REPRODUÇÃO DE ÁUDIO (THREAD-SAFE)
+# REPRODUÇÃO DE ÁUDIO (THREAD-SAFE & WASAPI-SAFE)
 # ==========================================
 def ler_wav_pcm(caminho_arquivo):
   with open(caminho_arquivo, "rb") as f:
@@ -391,6 +391,53 @@ def obter_duracao_wav(nome_arquivo):
   return 6.0
 
 
+def _consultar_info_dispositivo(dev_id, kind):
+  try:
+    alvo = (
+        dev_id
+        if dev_id is not None
+        else sd.default.device[0 if kind == "input" else 1]
+    )
+    if alvo is not None and alvo >= 0:
+      return sd.query_devices(alvo, kind)
+  except Exception:
+    pass
+  return {}
+
+
+def _preparar_audio_para_saida(audio_data, sr_origem, out_dev):
+  info_dev = _consultar_info_dispositivo(out_dev, "output")
+  sr_alvo = int(round(info_dev.get("default_samplerate") or sr_origem))
+  max_ch = int(info_dev.get("max_output_channels") or 1)
+
+  if sr_alvo > 0 and sr_alvo != int(sr_origem):
+    if audio_data.ndim == 1:
+      n_novo = max(1, int(round(len(audio_data) * sr_alvo / float(sr_origem))))
+      x_antigo = np.linspace(0.0, 1.0, num=len(audio_data), endpoint=False)
+      x_novo = np.linspace(0.0, 1.0, num=n_novo, endpoint=False)
+      audio_data = np.interp(x_novo, x_antigo, audio_data).astype(np.float32)
+    else:
+      n_novo = max(
+          1, int(round(audio_data.shape[0] * sr_alvo / float(sr_origem)))
+      )
+      x_antigo = np.linspace(
+          0.0, 1.0, num=audio_data.shape[0], endpoint=False
+      )
+      x_novo = np.linspace(0.0, 1.0, num=n_novo, endpoint=False)
+      canais = [
+          np.interp(x_novo, x_antigo, audio_data[:, c]).astype(np.float32)
+          for c in range(audio_data.shape[1])
+      ]
+      audio_data = np.column_stack(canais)
+
+  if max_ch >= 2 and audio_data.ndim == 1:
+    audio_data = np.column_stack([audio_data, audio_data])
+  elif max_ch == 1 and audio_data.ndim == 2:
+    audio_data = np.mean(audio_data, axis=1).astype(np.float32)
+
+  return audio_data, sr_alvo if sr_alvo > 0 else int(sr_origem)
+
+
 def falar_tts_piper_sincrono(texto):
   """Fala via Piper TTS aguardando terminar (evita sobreposição de áudios)."""
   if piper_voice is None:
@@ -403,11 +450,14 @@ def falar_tts_piper_sincrono(texto):
           for chunk in piper_voice.synthesize(texto_voz)
       ]
       if chunks:
-        audio_data = np.concatenate(chunks) * config_volumes["app_volume"]
-        out_dev = config_volumes["output_device"]
-        sd.play(
-            audio_data, samplerate=piper_voice.config.sample_rate, device=out_dev
+        audio_data = np.concatenate(chunks).astype(np.float32) * float(
+            config_volumes["app_volume"]
         )
+        out_dev = config_volumes["output_device"]
+        audio_prep, sr_prep = _preparar_audio_para_saida(
+            audio_data, piper_voice.config.sample_rate, out_dev
+        )
+        sd.play(audio_prep, samplerate=sr_prep, device=out_dev)
         sd.wait()
     except Exception as e:
       atualizar_gui_logs(f"⚠️ Erro Piper TTS: {e}\n", "#ffab00")
@@ -431,9 +481,14 @@ def tocar_audio_sincrono(nome_arquivo):
     try:
       samples, sr, _ = ler_wav_pcm(caminho_arquivo)
       if samples is not None:
-        audio_ajustado = samples * config_volumes["app_volume"]
+        audio_ajustado = samples.astype(np.float32) * float(
+            config_volumes["app_volume"]
+        )
         out_dev = config_volumes["output_device"]
-        sd.play(audio_ajustado, samplerate=sr, device=out_dev)
+        audio_prep, sr_prep = _preparar_audio_para_saida(
+            audio_ajustado, sr, out_dev
+        )
+        sd.play(audio_prep, samplerate=sr_prep, device=out_dev)
         sd.wait()
         return True
     except Exception as e:
@@ -766,15 +821,8 @@ def tratar_comando_voz(texto):
 # ==========================================
 # CAPTURA DE ÁUDIO & MEDIDOR VU
 # ==========================================
-def callback_audio(indata, frames, time_info, status):
-  if estado_checklist["ativa"] or config_volumes["mic_mutado"]:
-    return
-  audio_modificado = indata * config_volumes["mic_gain"]
-  audio_queue.put(audio_modificado.copy())
-
-
 def loop_escuta():
-  LIMIAR_VOLUME = 0.035
+  LIMIAR_VOLUME = 0.018
   BLOCOS_SILENCIO_FIM = 8
 
   gravando = False
@@ -784,19 +832,44 @@ def loop_escuta():
   while True:
     try:
       in_dev = config_volumes["input_device"]
+      info_in = _consultar_info_dispositivo(in_dev, "input")
+      sr_hw = int(round(info_in.get("default_samplerate") or SAMPLE_RATE))
+      sr_stream = SAMPLE_RATE if sr_hw <= 0 else sr_hw
+      blocksize_stream = max(
+          256, int(round(1600 * (sr_stream / float(SAMPLE_RATE))))
+      )
+
+      def _callback_hw(indata, frames, time_info, status):
+        if estado_checklist["ativa"] or config_volumes["mic_mutado"]:
+          return
+        bloco_mono = indata[:, 0].astype(np.float32)
+        if sr_stream != SAMPLE_RATE:
+          n_alvo = max(
+              1, int(round(len(bloco_mono) * SAMPLE_RATE / float(sr_stream)))
+          )
+          x_ant = np.linspace(0.0, 1.0, num=len(bloco_mono), endpoint=False)
+          x_nov = np.linspace(0.0, 1.0, num=n_alvo, endpoint=False)
+          bloco_mono = np.interp(x_nov, x_ant, bloco_mono).astype(np.float32)
+        audio_modificado = bloco_mono * float(config_volumes["mic_gain"])
+        audio_queue.put(audio_modificado.copy())
+
       with sd.InputStream(
           device=in_dev,
-          samplerate=SAMPLE_RATE,
-          blocksize=1600,
+          samplerate=sr_stream,
+          blocksize=blocksize_stream,
           dtype="float32",
           channels=1,
-          callback=callback_audio,
+          callback=_callback_hw,
       ):
         while True:
           if config_volumes["input_device"] != in_dev:
             break
 
-          bloco = audio_queue.get().flatten()
+          try:
+            bloco = audio_queue.get(timeout=0.5).flatten()
+          except queue.Empty:
+            continue
+
           if estado_checklist["ativa"] or config_volumes["mic_mutado"]:
             gravando = False
             buffer_fala = []
@@ -832,7 +905,8 @@ def loop_escuta():
                 texto_final = " ".join([seg.text for seg in segments]).strip()
                 if texto_final:
                   tratar_comando_voz(texto_final)
-    except Exception:
+    except Exception as e:
+      atualizar_gui_logs(f"⚠️ Erro no microfone: {e}\n", "#ffab00")
       time.sleep(2)
 
 
