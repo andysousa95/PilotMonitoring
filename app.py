@@ -6,12 +6,12 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import scrolledtext, ttk, messagebox
-from SimConnect import AircraftEvents, AircraftRequests, SimConnect
+from tkinter import messagebox, scrolledtext, ttk
 import numpy as np
+from SimConnect import AircraftEvents, AircraftRequests, SimConnect
 import sounddevice as sd
 
-#VARIÁVEIS GLOBAIS#
+# VARIÁVEIS GLOBAIS
 sm = None
 aq = None
 ae = None
@@ -30,11 +30,12 @@ if getattr(sys, "frozen", False):
 try:
   from faster_whisper import WhisperModel
   import pyautogui
-  from SimConnect import AircraftRequests, SimConnect
 except Exception as e:
   root_err = tk.Tk()
   root_err.withdraw()
-  messagebox.showerror("Erro de Dependência", f"Falha ao importar módulos:\n{e}")
+  messagebox.showerror(
+      "Erro de Dependência", f"Falha ao importar módulos:\n{e}"
+  )
   sys.exit(1)
 
 SAMPLE_RATE = 16000
@@ -55,20 +56,16 @@ if getattr(sys, "frozen", False):
       if os.path.exists(os.path.join(meipass_path, "audio"))
       else os.path.join(exe_dir, "audio")
   )
-
   PIPER_DIR = (
-    os.path.join(meipass_path, "piper-voice")
-    if os.path.exists(os.path.join(meipass_path, "piper-voice"))
-    else os.path.join(exe_dir, "piper-voice")
+      os.path.join(meipass_path, "piper-voice")
+      if os.path.exists(os.path.join(meipass_path, "piper-voice"))
+      else os.path.join(exe_dir, "piper-voice")
   )
 else:
   base_path = os.path.dirname(os.path.abspath(__file__))
   WHISPER_DIR = os.path.join(base_path, "whisper-model")
   AUDIO_PATH = os.path.join(base_path, "audio")
   PIPER_DIR = os.path.join(base_path, "piper-voice")
-
-
-
 
 # Localiza a pasta real onde o model.bin foi extraído
 caminho_modelo_real = WHISPER_DIR
@@ -93,8 +90,7 @@ except Exception as e:
   )
   sys.exit(1)
 
-#bloco Piper
-
+# Bloco Piper TTS
 piper_voice = None
 try:
   from piper.voice import PiperVoice
@@ -109,13 +105,20 @@ except Exception as e:
 
 AVIATION_PROMPT = (
     "Airbus A320 cockpit preparation checklist, before start checklist, after"
-    " start checklist, taxi checklist, line-up checklist, approach checklist, landing checklist"
-    " after landing checklist, parking checklist, flaps, spoilers, push and"
-    " start."
+    " start checklist, taxi checklist, line-up checklist, approach checklist,"
+    " landing checklist, after landing checklist, parking checklist, flaps,"
+    " spoilers, push and start."
 )
 
 audio_queue = queue.Queue()
-estado_checklist = {"ativa": False, "checklist_nome": None, "indice_atual": 0, "aguardando_resposta": False}
+audio_lock = threading.Lock()
+
+estado_checklist = {
+    "ativa": False,
+    "checklist_nome": None,
+    "indice_atual": 0,
+    "aguardando_resposta": False,
+}
 estado_voo = {
     "thrust_set_disparado": False,
     "anunciou_100knots": False,
@@ -151,19 +154,126 @@ DIGITOS = {
     "niner": 9,
 }
 
-# FUNÇÃO PARA EXECUTAR COMANDOS DE HEADING & ALTITUDE#
+NOMES_DIGITOS = {
+    "0": "zero",
+    "1": "one",
+    "2": "two",
+    "3": "three",
+    "4": "four",
+    "5": "five",
+    "6": "six",
+    "7": "seven",
+    "8": "eight",
+    "9": "niner",
+}
+
+CHECKLISTS = {
+    "cockpit preparation": [
+        ("GEAR PINS and COVERS", "REMOVED"),
+        ("FUEL QUANTITY", "(KG/LB)"),
+        ("SEAT BELTS", "ON"),
+        ("ADIRS", "NAV"),
+        ("BARO REF", "SET (BOTH)"),
+    ],
+    "before start": [
+        ("PARKING BRAKE", "SET / RELEASED"),
+        ("T.O SPEEDS & THRUST", "(BOTH)"),
+        ("WINDOWS", "CLOSED(BOTH)"),
+        ("BEACON", "ON"),
+    ],
+    "after start": [
+        ("ANTI ICE", "OFF / AS RQRD"),
+        ("ECAM STATUS", "CHECKED"),
+        ("PITCH TRIM", "___%"),
+    ],
+    "taxi": [
+        ("FLIGHT CONTROLS", "CHECKED (BOTH)"),
+        ("FLAPS SETTINGS", "CONF___(BOTH)"),
+        ("RADAR & PRED W/S", "ON & AUTO"),
+        ("ENG MODE SEL", "___"),
+        ("ECAM MEMO", "TO NO BLUE"),
+        ("CABIN", "READY"),
+    ],
+    "line-up": [
+        ("T.O. RWY", "CONFIRMED (BOTH)"),
+        ("TCAS", "___"),
+        ("PACKS 1 & 2", "___"),
+    ],
+    "approach": [
+        ("BARO REF", "SET (BOTH)"),
+        ("SEAT BELTS", "ON"),
+        ("MINIMUM", "___"),
+        ("AUTO BREAK", "___"),
+        ("ENG MODE SEL", "AS RQRD"),
+    ],
+    "landing": [
+        ("ECAM MEMO", "LDG NO BLUE"),
+        ("CABIN", "READY"),
+    ],
+    "after landing": [
+        ("RADAR & PRED W/S", "OFF"),
+    ],
+    "parking": [
+        ("PARK BRK or CHOCKS", "SET"),
+        ("ENGINES", "OFF"),
+        ("WINGS LIGHT", "OFF"),
+        ("FUEL PUMPS", "OFF"),
+        ("YELLOW ELEC PUMP", "OFF"),
+    ],
+}
+
+MAPA_CHECKLISTS = {
+    "cockpit preparation": "cockpit preparation",
+    "cock beach preparation": "cockpit preparation",
+    "cock bit preparation": "cockpit preparation",
+    "cook pit preparation": "cockpit preparation",
+    "preparation checklist": "cockpit preparation",
+    "after landing": "after landing",
+    "before start": "before start",
+    "after start": "after start",
+    "line up": "line-up",
+    "lineup": "line-up",
+    "approach": "approach",
+    "landing": "landing",
+    "parking": "parking",
+    "taxi": "taxi",
+}
+
+CHAVES_CHECKLIST_ORDENADAS = sorted(
+    MAPA_CHECKLISTS.keys(), key=len, reverse=True
+)
+
+
+# ==========================================
+# FRASEOLOGIA & COMANDOS FCU
+# ==========================================
+def numero_para_fraseologia(texto):
+  """Converte números em fraseologia aeronáutica ('Heading 278' -> 'Heading two seven eight')."""
+
+  def _substituir(match):
+    num_str = match.group(0)
+    valor = int(num_str)
+    if valor >= 1000 and valor % 100 == 0:
+      milhar = valor // 1000
+      centena = (valor % 1000) // 100
+      parte_mil = " ".join(NOMES_DIGITOS[d] for d in str(milhar)) + " thousand"
+      if centena > 0:
+        return f"{parte_mil} {NOMES_DIGITOS[str(centena)]} hundred"
+      return parte_mil
+    return " ".join(NOMES_DIGITOS[d] for d in num_str)
+
+  return re.sub(r"\b\d+\b", _substituir, texto)
+
 
 def extrair_numero_fcu(texto):
   """Extrai qualquer número falado ('278', 'two seven eight', 'five thousand')."""
   limpo = re.sub(r"[^\w\s]", "", texto.lower())
 
-  # Caso 1: Dígitos diretos ("278", "5000", "350")
   junto = re.sub(r"(?<=\d)\s+(?=\d)", "", limpo)
   match = re.search(r"\d+", junto)
   if match:
     return int(match.group())
 
-  # Caso 2: Por extenso com milhar ("five thousand", "twelve thousand five hundred")
   palavras = limpo.split()
   if "thousand" in palavras:
     idx = palavras.index("thousand")
@@ -176,7 +286,6 @@ def extrair_numero_fcu(texto):
     if milhar > 0:
       return (milhar * 1000) + centena
 
-  # Caso 3: Dígito a dígito por extenso ("zero four five" -> 45, "three four zero" -> 340)
   sequencia = "".join(str(DIGITOS[p]) for p in palavras if p in DIGITOS)
   return int(sequencia) if sequencia else None
 
@@ -221,8 +330,9 @@ def setar_altitude_ou_fl(valor, eh_fl=True):
     atualizar_gui_logs(f"❌ Erro SimConnect (ALT): {e}\n", "#ff5252")
 
 
-# REPRODUÇÃO DE ÁUDIO & CHECKLIST AUTOMÁTICA
-
+# ==========================================
+# REPRODUÇÃO DE ÁUDIO (THREAD-SAFE)
+# ==========================================
 def ler_wav_pcm(caminho_arquivo):
   with open(caminho_arquivo, "rb") as f:
     data = f.read()
@@ -279,61 +389,6 @@ def obter_duracao_wav(nome_arquivo):
     except Exception:
       pass
   return 6.0
-
-
-def tocar_audio(nome_arquivo):
-  caminho_arquivo = os.path.join(AUDIO_PATH, f"{nome_arquivo}.wav")
-  if not os.path.exists(caminho_arquivo):
-    atualizar_gui_logs(
-        f"⚠️ Áudio não encontrado: {nome_arquivo}.wav\n", "#ffab00"
-    )
-    return
-
-  def _play():
-    try:
-      samples, sr, _ = ler_wav_pcm(caminho_arquivo)
-      if samples is not None:
-        audio_ajustado = samples * config_volumes["app_volume"]
-        out_dev = config_volumes["output_device"]
-        sd.play(audio_ajustado, samplerate=sr, device=out_dev)
-        sd.wait()
-    except Exception as e:
-      atualizar_gui_logs(f"⚠️ Erro ao reproduzir áudio: {e}\n", "#ff5252")
-
-  threading.Thread(target=_play, daemon=True).start()
-
-NOMES_DIGITOS = {
-    "0": "zero",
-    "1": "one",
-    "2": "two",
-    "3": "three",
-    "4": "four",
-    "5": "five",
-    "6": "six",
-    "7": "seven",
-    "8": "eight",
-    "9": "niner",
-}
-
-def numero_para_fraseologia(texto):
-  """Converte números em fraseologia aeronáutica ('Heading 278' -> 'Heading two seven eight')."""
-
-  def _substituir(match):
-    num_str = match.group(0)
-    valor = int(num_str)
-    if valor >= 1000 and valor % 100 == 0:
-      milhar = valor // 1000
-      centena = (valor % 1000) // 100
-      parte_mil = " ".join(NOMES_DIGITOS[d] for d in str(milhar)) + " thousand"
-      if centena > 0:
-        return f"{parte_mil} {NOMES_DIGITOS[str(centena)]} hundred"
-      return parte_mil
-    return " ".join(NOMES_DIGITOS[d] for d in num_str)
-
-  return re.sub(r"\b\d+\b", _substituir, texto)
-
-
-audio_lock = threading.Lock()
 
 
 def falar_tts_piper_sincrono(texto):
@@ -402,14 +457,21 @@ def log_e_falar(texto_log, arquivo_audio=None):
     falar_tts_piper(texto_log)
 
 
-def log_e_falar(texto_log, arquivo_audio=None):
-  atualizar_gui_logs(f"👨‍✈️ Copiloto: {texto_log}\n", "#00e5ff")
-  if arquivo_audio and os.path.exists(
-      os.path.join(AUDIO_PATH, f"{arquivo_audio}.wav")
-  ):
-    tocar_audio(arquivo_audio)
-  else:
-    falar_tts_piper(texto_log)
+# ==========================================
+# CHECKLISTS
+# ==========================================
+def atualizar_progresso_checklist(
+    texto_status, cor_status, valor_barra, maximo_barra=None
+):
+  def _ui():
+    if maximo_barra is not None:
+      progress_bar["maximum"] = maximo_barra
+    lbl_progresso_status.config(text=texto_status, fg=cor_status)
+    progress_bar["value"] = valor_barra
+    root.update_idletasks()
+
+  root.after(0, _ui)
+
 
 def parar_checklist():
   global estado_checklist
@@ -417,9 +479,8 @@ def parar_checklist():
     estado_checklist["ativa"] = False
     estado_checklist["checklist_nome"] = None
     sd.stop()
-    progress_bar["value"] = 0
-    lbl_progresso_status.config(
-        text="⏹️ CHECKLIST INTERROMPIDA PELO COMANDANTE.", fg="#ffab00"
+    atualizar_progresso_checklist(
+        "⏹️ CHECKLIST INTERROMPIDA PELO COMANDANTE.", "#ffab00", 0
     )
     atualizar_gui_logs("⏹️ Checklist cancelada.\n", "#ffab00")
 
@@ -429,8 +490,9 @@ def executar_checklist_automaticamente(nome):
   itens = CHECKLISTS[nome]
   total_itens = len(itens)
 
-  progress_bar["maximum"] = total_itens
-  progress_bar["value"] = 0
+  atualizar_progresso_checklist(
+      f"🔊 INICIANDO: {nome.upper()}...", "#00e5ff", 0, total_itens
+  )
 
   nome_arquivo_audio = f"{nome.capitalize()} checklist"
   caminho_wav = os.path.join(AUDIO_PATH, f"{nome_arquivo_audio}.wav")
@@ -443,9 +505,11 @@ def executar_checklist_automaticamente(nome):
     tempo_util = max(1.0, duracao_total - delay_titulo - tempo_final)
     intervalo_item = tempo_util / total_itens
 
-    lbl_progresso_status.config(
-        text=f"🔊 EXECUTANDO: {nome.upper()} ({duracao_total:.1f}s)...",
-        fg="#00e5ff",
+    atualizar_progresso_checklist(
+        f"🔊 EXECUTANDO: {nome.upper()} ({duracao_total:.1f}s)...",
+        "#00e5ff",
+        0,
+        total_itens,
     )
     inicio_audio = time.monotonic()
     tocar_audio(nome_arquivo_audio)
@@ -466,19 +530,22 @@ def executar_checklist_automaticamente(nome):
           and telemetria.get("fuel_tons", 0) > 0
           else resposta
       )
-      lbl_progresso_status.config(
-          text=f"[{i}/{total_itens}] {nome.upper()} ➔ {item} [{resposta_final}]",
-          fg="#00e676",
+      atualizar_progresso_checklist(
+          f"[{i}/{total_itens}] {nome.upper()} ➔ {item} [{resposta_final}]",
+          "#00e676",
+          i,
+          total_itens,
       )
       atualizar_gui_logs(
           f"   ✓ {item.ljust(24, '.')} {resposta_final}\n", "#a8dadc"
       )
-      progress_bar["value"] = i
-      root.update_idletasks()
   else:
     # Fallback neural: lê a checklist item a item via Piper TTS
-    lbl_progresso_status.config(
-        text=f"🔊 EXECUTANDO (VOZ NEURAL): {nome.upper()}...", fg="#00e5ff"
+    atualizar_progresso_checklist(
+        f"🔊 EXECUTANDO (VOZ NEURAL): {nome.upper()}...",
+        "#00e5ff",
+        0,
+        total_itens,
     )
     falar_tts_piper_sincrono(f"{nome} checklist.")
     for i, (item, resposta) in enumerate(itens, start=1):
@@ -490,22 +557,25 @@ def executar_checklist_automaticamente(nome):
           and telemetria.get("fuel_tons", 0) > 0
           else resposta
       )
-      lbl_progresso_status.config(
-          text=f"[{i}/{total_itens}] {nome.upper()} ➔ {item} [{resposta_final}]",
-          fg="#00e676",
+      atualizar_progresso_checklist(
+          f"[{i}/{total_itens}] {nome.upper()} ➔ {item} [{resposta_final}]",
+          "#00e676",
+          i,
+          total_itens,
       )
       atualizar_gui_logs(
           f"   ✓ {item.ljust(24, '.')} {resposta_final}\n", "#a8dadc"
       )
-      progress_bar["value"] = i
-      root.update_idletasks()
       falar_tts_piper_sincrono(
           f"{item.lower()}, {resposta_final.lower().replace('_', '')}."
       )
 
   if estado_checklist["ativa"]:
-    lbl_progresso_status.config(
-        text=f"✅ {nome.upper()} CHECKLIST COMPLETED", fg="#00e676"
+    atualizar_progresso_checklist(
+        f"✅ {nome.upper()} CHECKLIST COMPLETED",
+        "#00e676",
+        total_itens,
+        total_itens,
     )
     atualizar_gui_logs(
         f"✔️ {nome.capitalize()} checklist concluída.\n", "#00e676"
@@ -514,6 +584,24 @@ def executar_checklist_automaticamente(nome):
       falar_tts_piper_sincrono(f"{nome} checklist completed.")
     estado_checklist["ativa"] = False
     estado_checklist["checklist_nome"] = None
+
+
+def iniciar_checklist(nome):
+  global estado_checklist
+  if nome not in CHECKLISTS:
+    log_e_falar(f"Checklist {nome} not found.")
+    return
+
+  if estado_checklist["ativa"]:
+    return
+
+  estado_checklist["ativa"] = True
+  estado_checklist["checklist_nome"] = nome
+
+  atualizar_gui_logs(f"👨‍✈️ Copiloto: Running {nome} checklist.\n", "#00e5ff")
+  threading.Thread(
+      target=executar_checklist_automaticamente, args=(nome,), daemon=True
+  ).start()
 
 
 # ==========================================
@@ -596,65 +684,16 @@ def executar_logica_automatica():
     estado_voo["anunciou_100knots"] = True
 
 
-
-
 # ==========================================
-# CHECKLISTS & COMANDOS DE VOZ
+# COMANDOS DE VOZ
 # ==========================================
-CHECKLISTS = {
-    "cockpit preparation": [
-        ("GEAR PINS and COVERS", "REMOVED"),
-        ("FUEL QUANTITY", "(KG/LB)"),
-        ("SEAT BELTS", "ON"),
-        ("ADIRS", "NAV"),
-        ("BARO REF", "SET (BOTH)"),
-    ],
-    "before start": [
-        ("PARKING BRAKE", "SET / RELEASED"),
-        ("T.O SPEEDS & THRUST", "(BOTH)"),
-        ("WINDOWS", "CLOSED(BOTH)"),
-        ("BEACON", "ON"),
-    ],
-    "after start": [
-        ("ANTI ICE", "OFF / AS RQRD"),
-        ("ECAM STATUS", "CHECKED"),
-        ("PITCH TRIM", "___%"),
-    ],
-    "taxi": [
-        ("FLIGHT CONTROLS", "CHECKED (BOTH)"),
-        ("FLAPS SETTINGS", "CONF___(BOTH)"),
-        ("RADAR & PRED W/S", "ON & AUTO"),
-        ("ENG MODE SEL", "___"),
-        ("ECAM MEMO", "TO NO BLUE"),
-        ("CABIN", "READY")
-    ],
-    "line-up": [
-        ("T.O. RWY", "CONFIRMED (BOTH)"),
-        ("TCAS", "___"),
-        ("PACKS 1 & 2", "___"),
-    ],
-    "approach": [
-        ("BARO REF", "SET (BOTH)"),
-        ("SEAT BELTS", "ON"),
-        ("MINIMUM", "___"),
-        ("AUTO BREAK", "___"),
-        ("ENG MODE SEL", "AS RQRD"),
-    ],
-    "landing": [
-        ("ECAM MEMO", "LDG NO BLUE"),
-        ("CABIN", "READY"),
-    ],
-    "after landing": [
-        ("RADAR & PRED W/S", "OFF"),
-    ],
-    "parking": [
-        ("PARK BRK or CHOCKS", "SET"),
-        ("ENGINES", "OFF"),
-        ("WINGS LIGHT", "OFF"),
-        ("FUEL PUMPS", "OFF"),
-        ("YELLOW ELEC PUMP", "OFF"),
-    ],
-}
+def resolver_checklist_por_voz(texto_limpo):
+  if "checklist" not in texto_limpo:
+    return None
+  for gatilho in CHAVES_CHECKLIST_ORDENADAS:
+    if gatilho in texto_limpo:
+      return MAPA_CHECKLISTS[gatilho]
+  return None
 
 
 def tratar_comando_voz(texto):
@@ -684,45 +723,15 @@ def tratar_comando_voz(texto):
       setar_altitude_ou_fl(alt, eh_fl=(alt < 500))
       return
 
-  # --- COMANDOS DE OPERAÇÃO & CHECKLISTS ---
+  # --- CHECKLISTS ---
+  checklist_alvo = resolver_checklist_por_voz(texto_limpo)
+  if checklist_alvo:
+    iniciar_checklist(checklist_alvo)
+    return
+
+  # --- COMANDOS DE OPERAÇÃO ---
   if "push and start" in texto_limpo or "push start" in texto_limpo:
     log_e_falar("Push and start authorized.")
-  elif (
-      any(
-          p in texto_limpo
-          for p in [
-              "cockpit preparation",
-              "cock beach preparation",
-              "cock bit preparation",
-              "cook pit preparation",
-              "preparation checklist",
-          ]
-      )
-      and "checklist" in texto_limpo
-  ):
-    iniciar_checklist("cockpit preparation")
-  elif "before start" in texto_limpo and "checklist" in texto_limpo:
-    iniciar_checklist("before start")
-  elif "after start" in texto_limpo and "checklist" in texto_limpo:
-    iniciar_checklist("after start")
-  elif "taxi" in texto_limpo and "checklist" in texto_limpo:
-    iniciar_checklist("taxi")
-  elif (
-      "line up" in texto_limpo or "lineup" in texto_limpo
-  ) and "checklist" in texto_limpo:
-    iniciar_checklist("line-up")
-  elif "approach" in texto_limpo and "checklist" in texto_limpo:
-    iniciar_checklist("approach")
-  elif (
-      "landing" in texto_limpo
-      and "after" not in texto_limpo
-      and "checklist" in texto_limpo
-  ):
-    iniciar_checklist("landing")
-  elif "after landing" in texto_limpo and "checklist" in texto_limpo:
-    iniciar_checklist("after landing")
-  elif "parking" in texto_limpo and "checklist" in texto_limpo:
-    iniciar_checklist("parking")
   elif "pack one on" in texto_limpo or "pack 1 on" in texto_limpo:
     log_e_falar("Pack one on, check.")
   elif "pack two on" in texto_limpo or "pack 2 on" in texto_limpo:
@@ -827,6 +836,41 @@ def loop_escuta():
       time.sleep(2)
 
 
+def listar_dispositivos_reais():
+  try:
+    hostapis = sd.query_hostapis()
+    wasapi_idx = next(
+        (i for i, h in enumerate(hostapis) if "WASAPI" in h["name"].upper()),
+        0,
+    )
+    all_devices = sd.query_devices()
+    mics, outs = [], []
+    nomes_mic_vistos, nomes_out_vistos = set(), set()
+
+    for i, d in enumerate(all_devices):
+      if d["hostapi"] != wasapi_idx:
+        continue
+      nome = d["name"].strip()
+      if any(
+          ign in nome.lower()
+          for ign in ["mapeador", "sound mapper", "primary sound"]
+      ):
+        continue
+      if d["max_input_channels"] > 0 and nome not in nomes_mic_vistos:
+        mics.append((nome, i))
+        nomes_mic_vistos.add(nome)
+      if d["max_output_channels"] > 0 and nome not in nomes_out_vistos:
+        outs.append((nome, i))
+        nomes_out_vistos.add(nome)
+
+    return (
+        mics or [("Default Microphone", None)],
+        outs or [("Default Speaker", None)],
+    )
+  except Exception:
+    return [("Default Microphone", None)], [("Default Speaker", None)]
+
+
 # ==========================================
 # INTERFACE GRÁFICA MODERNA (AIRBUS ECAM STYLE)
 # ==========================================
@@ -859,11 +903,11 @@ style.configure(
 )
 
 style.map(
-  "ECAM.TCombobox",
+    "ECAM.TCombobox",
     fieldbackground=[("readonly", "#161b22"), ("disabled", "#0d1117")],
     foreground=[("readonly", "#00e5ff"), ("disabled", "#484f58")],
     selectbackground=[("readonly", "#161b22")],
-    selectforeground=[("readonly", "#00e5ff")],  
+    selectforeground=[("readonly", "#00e5ff")],
 )
 
 root.option_add("*TCombobox*Listbox.background", "#161b22")
@@ -925,22 +969,7 @@ frame_audio = tk.LabelFrame(
 )
 frame_audio.pack(fill="x", padx=14, pady=6)
 
-try:
-  all_devices = sd.query_devices()
-  mic_list = [
-      (d["name"], i)
-      for i, d in enumerate(all_devices)
-      if d["max_input_channels"] > 0
-  ]
-  out_list = [
-      (d["name"], i)
-      for i, d in enumerate(all_devices)
-      if d["max_output_channels"] > 0
-  ]
-except Exception:
-  mic_list = [("Default Microphone", None)]
-  out_list = [("Default Speaker", None)]
-
+mic_list, out_list = listar_dispositivos_reais()
 mic_names = [m[0] for m in mic_list]
 out_names = [o[0] for o in out_list]
 
@@ -988,7 +1017,11 @@ tk.Label(
     font=("Consolas", 9),
 ).grid(row=0, column=0, sticky="w", padx=10, pady=5)
 combo_mic = ttk.Combobox(
-    frame_audio, values=mic_names, state="readonly", font=("Segoe UI", 9), style="ECAM.TCombobox"
+    frame_audio,
+    values=mic_names,
+    state="readonly",
+    font=("Segoe UI", 9),
+    style="ECAM.TCombobox",
 )
 if mic_names:
   combo_mic.current(0)
@@ -1004,7 +1037,11 @@ tk.Label(
     font=("Consolas", 9),
 ).grid(row=1, column=0, sticky="w", padx=10, pady=5)
 combo_out = ttk.Combobox(
-    frame_audio, values=out_names, state="readonly", font=("Segoe UI", 9), style="ECAM.TCombobox",
+    frame_audio,
+    values=out_names,
+    state="readonly",
+    font=("Segoe UI", 9),
+    style="ECAM.TCombobox",
 )
 if out_names:
   combo_out.current(0)
