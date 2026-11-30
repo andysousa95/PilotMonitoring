@@ -828,10 +828,11 @@ def loop_escuta():
   gravando = False
   buffer_fala = []
   blocos_silencio = 0
+  usar_default_fallback = False
 
   while True:
     try:
-      in_dev = config_volumes["input_device"]
+      in_dev = None if usar_default_fallback else config_volumes["input_device"]
       info_in = _consultar_info_dispositivo(in_dev, "input")
       sr_hw = int(round(info_in.get("default_samplerate") or SAMPLE_RATE))
       sr_stream = SAMPLE_RATE if sr_hw <= 0 else sr_hw
@@ -861,8 +862,9 @@ def loop_escuta():
           channels=1,
           callback=_callback_hw,
       ):
+        usar_default_fallback = False
         while True:
-          if config_volumes["input_device"] != in_dev:
+          if config_volumes["input_device"] != in_dev and not usar_default_fallback:
             break
 
           try:
@@ -906,8 +908,17 @@ def loop_escuta():
                 if texto_final:
                   tratar_comando_voz(texto_final)
     except Exception as e:
-      atualizar_gui_logs(f"⚠️ Erro no microfone: {e}\n", "#ffab00")
-      time.sleep(2)
+      if config_volumes["input_device"] is not None and not usar_default_fallback:
+        usar_default_fallback = True
+        atualizar_gui_logs(
+            "⚠️ Falha no dispositivo selecionado; a tentar entrada padrão...\n",
+            "#ffab00",
+        )
+        time.sleep(1)
+      else:
+        usar_default_fallback = False
+        atualizar_gui_logs(f"⚠️ Erro no microfone: {e}\n", "#ffab00")
+        time.sleep(2)
 
 
 def listar_dispositivos_reais():
@@ -915,8 +926,11 @@ def listar_dispositivos_reais():
     hostapis = sd.query_hostapis()
     wasapi_idx = next(
         (i for i, h in enumerate(hostapis) if "WASAPI" in h["name"].upper()),
-        0,
+        None,
     )
+    if wasapi_idx is None:
+      return [("Default Microphone", None)], [("Default Speaker", None)]
+
     all_devices = sd.query_devices()
     mics, outs = [], []
     nomes_mic_vistos, nomes_out_vistos = set(), set()
