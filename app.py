@@ -107,7 +107,8 @@ AVIATION_PROMPT = (
     "Airbus A320 cockpit preparation checklist, before start checklist, after"
     " start checklist, taxi checklist, line-up checklist, approach checklist,"
     " landing checklist, after landing checklist, parking checklist, flaps,"
-    " spoilers, push and start."
+    " spoilers, push and start, set heading, set altitude, set flight level,"
+    " feet, ft."
 )
 
 audio_queue = queue.Queue()
@@ -185,6 +186,7 @@ CHECKLISTS = {
         ("ANTI ICE", "OFF / AS RQRD"),
         ("ECAM STATUS", "CHECKED"),
         ("PITCH TRIM", "___%"),
+        ("RUDDER TRIM", "NEUTRAL"),
     ],
     "taxi": [
         ("FLIGHT CONTROLS", "CHECKED (BOTH)"),
@@ -297,11 +299,24 @@ def setar_heading(hdg):
     )
     return
 
-  hdg_formatado = f"{hdg:03d}"
+  hdg_alvo = 360 if hdg == 0 else int(hdg)
+  hdg_formatado = f"{hdg_alvo:03d}"
+
+  if not sm or not ae:
+    atualizar_gui_logs(
+        "⚠️ MSFS/SimConnect desconectado: comando HDG não enviado.\n", "#ffab00"
+    )
+    return
+
   try:
-    if ae:
-      evento_hdg = ae.find("HEADING_BUG_SET")
-      evento_hdg(hdg)
+    evento_hdg = ae.find("HEADING_BUG_SET")
+    if evento_hdg is not None:
+      evento_hdg(hdg_alvo)
+    if aq is not None:
+      try:
+        aq.set("AUTOPILOT_HEADING_LOCK_DIR", hdg_alvo)
+      except Exception:
+        pass
     log_e_falar(f"Heading {hdg_formatado} set.")
   except Exception as e:
     atualizar_gui_logs(f"❌ Erro SimConnect (HDG): {e}\n", "#ff5252")
@@ -312,19 +327,32 @@ def setar_altitude_ou_fl(valor, eh_fl=True):
     if not (1 <= valor <= 450):
       atualizar_gui_logs(f"⚠️ Flight Level inválido: FL{valor}\n", "#ff5252")
       return
-    altitude_pes = valor * 100
+    altitude_pes = int(valor * 100)
     texto_fala = f"Flight level {valor:03d} set."
   else:
     if not (100 <= valor <= 45000):
       atualizar_gui_logs(f"⚠️ Altitude inválida: {valor} ft\n", "#ff5252")
       return
-    altitude_pes = valor
+    altitude_pes = int(valor)
     texto_fala = f"Altitude {altitude_pes} feet set."
 
+  if not sm or not ae:
+    atualizar_gui_logs(
+        "⚠️ MSFS/SimConnect desconectado: comando ALT não enviado.\n", "#ffab00"
+    )
+    return
+
   try:
-    if ae:
-      evento_alt = ae.find("AP_ALT_VAR_SET_ENGLISH")
+    evento_alt = ae.find("AP_ALT_VAR_SET_ENGLISH")
+    if evento_alt is not None:
       evento_alt(altitude_pes)
+    if aq is not None:
+      for var_nome in ("AUTOPILOT_ALTITUDE_LOCK_VAR", "AP_ALT_VAR_SET_ENGLISH"):
+        try:
+          aq.set(var_nome, altitude_pes)
+          break
+        except Exception:
+          continue
     log_e_falar(texto_fala)
   except Exception as e:
     atualizar_gui_logs(f"❌ Erro SimConnect (ALT): {e}\n", "#ff5252")
@@ -529,8 +557,10 @@ def executar_checklist_automaticamente(nome):
         break
       momento_alvo = delay_titulo + ((i - 1) * intervalo_item)
       espera = momento_alvo - (time.monotonic() - inicio_audio)
-      if espera > 0:
-        time.sleep(espera)
+      while espera > 0 and estado_checklist["ativa"]:
+        passo = min(0.1, espera)
+        time.sleep(passo)
+        espera -= passo
       if not estado_checklist["ativa"]:
         break
 
@@ -547,10 +577,17 @@ def executar_checklist_automaticamente(nome):
           total_itens,
       )
       atualizar_gui_logs(
-          f"   ✓ {item.ljust(24, '.')} {resposta_final}\n", "#a8dadc"
+          f"   ☑ {item.ljust(24, '.')} {resposta_final}\n", "#a8dadc"
       )
+
+    # Garante que só conclui após o áudio terminar de tocar
+    restante = duracao_total - (time.monotonic() - inicio_audio)
+    while restante > 0 and estado_checklist["ativa"]:
+      passo = min(0.1, restante)
+      time.sleep(passo)
+      restante -= passo
   else:
-    # Fallback neural: lê a checklist item a item via Piper TTS
+    # Fallback neural: marca o checkbox logo após falar cada item
     atualizar_progresso_checklist(
         f"🔊 EXECUTANDO (VOZ NEURAL): {nome.upper()}...",
         "#00e5ff",
@@ -567,6 +604,11 @@ def executar_checklist_automaticamente(nome):
           and telemetria.get("fuel_tons", 0) > 0
           else resposta
       )
+      falar_tts_piper_sincrono(
+          f"{item.lower()}, {resposta_final.lower().replace('_', '')}."
+      )
+      if not estado_checklist["ativa"]:
+        break
       atualizar_progresso_checklist(
           f"[{i}/{total_itens}] {nome.upper()} ➔ {item} [{resposta_final}]",
           "#00e676",
@@ -574,10 +616,7 @@ def executar_checklist_automaticamente(nome):
           total_itens,
       )
       atualizar_gui_logs(
-          f"   ✓ {item.ljust(24, '.')} {resposta_final}\n", "#a8dadc"
-      )
-      falar_tts_piper_sincrono(
-          f"{item.lower()}, {resposta_final.lower().replace('_', '')}."
+          f"   ☑ {item.ljust(24, '.')} {resposta_final}\n", "#a8dadc"
       )
 
   if estado_checklist["ativa"]:
@@ -709,65 +748,84 @@ def resolver_checklist_por_voz(texto_limpo):
 def tratar_comando_voz(texto):
   global estado_checklist, estado_voo
   texto_limpo = re.sub(r"[^\w\s\.]", "", texto.lower()).strip()
-  if not texto_limpo:
+  texto_sem_ponto = texto_limpo.replace(".", " ")
+  texto_sem_ponto = re.sub(r"\s+", " ", texto_sem_ponto).strip()
+  if not texto_sem_ponto:
     return
 
-  atualizar_gui_logs(f"🎙️ Comandante: {texto_limpo}\n", "#f1f5f9")
+  atualizar_gui_logs(f"🎙️ Comandante: {texto_sem_ponto}\n", "#f1f5f9")
 
   # --- COMANDOS FCU (HEADING / FLIGHT LEVEL / ALTITUDE) ---
-  if "heading" in texto_limpo:
-    hdg = extrair_numero_fcu(texto_limpo)
+  if "heading" in texto_sem_ponto or re.search(r"\bhdg\b", texto_sem_ponto):
+    hdg = extrair_numero_fcu(texto_sem_ponto)
     if hdg is not None:
       setar_heading(hdg)
       return
 
-  if "flight level" in texto_limpo or re.search(r"\bfl\b", texto_limpo):
-    fl = extrair_numero_fcu(texto_limpo)
+  if (
+      "flight level" in texto_sem_ponto
+      or re.search(r"\bfl\b", texto_sem_ponto)
+      or re.search(r"\bf\s+l\b", texto_sem_ponto)
+  ):
+    fl = extrair_numero_fcu(texto_sem_ponto)
     if fl is not None:
       setar_altitude_ou_fl(fl, eh_fl=True)
       return
 
-  if "altitude" in texto_limpo:
-    alt = extrair_numero_fcu(texto_limpo)
-    if alt is not None:
-      setar_altitude_ou_fl(alt, eh_fl=(alt < 500))
+  if (
+      "altitude" in texto_sem_ponto
+      or "feet" in texto_sem_ponto
+      or re.search(r"\bft\b", texto_sem_ponto)
+      or "set " in texto_sem_ponto
+  ):
+    valor = extrair_numero_fcu(texto_sem_ponto)
+    if valor is not None:
+      eh_fl = (
+          ("flight level" in texto_sem_ponto)
+          or bool(re.search(r"\bfl\b", texto_sem_ponto))
+          or bool(re.search(r"\bf\s+l\b", texto_sem_ponto))
+      )
+      if not eh_fl and valor < 500 and "feet" not in texto_sem_ponto and not re.search(r"\bft\b", texto_sem_ponto):
+        # Evita confundir "set 3" ou comando curto sem unidade
+        return
+      setar_altitude_ou_fl(valor, eh_fl=eh_fl)
       return
 
   # --- CHECKLISTS ---
-  checklist_alvo = resolver_checklist_por_voz(texto_limpo)
+  checklist_alvo = resolver_checklist_por_voz(texto_sem_ponto)
   if checklist_alvo:
     iniciar_checklist(checklist_alvo)
     return
 
   # --- COMANDOS DE OPERAÇÃO ---
-  if "push and start" in texto_limpo or "push start" in texto_limpo:
+  if "push and start" in texto_sem_ponto or "push start" in texto_sem_ponto:
     log_e_falar("Push and start authorized.")
-  elif "pack one on" in texto_limpo or "pack 1 on" in texto_limpo:
+  elif "pack one on" in texto_sem_ponto or "pack 1 on" in texto_sem_ponto:
     log_e_falar("Pack one on, check.")
-  elif "pack two on" in texto_limpo or "pack 2 on" in texto_limpo:
+  elif "pack two on" in texto_sem_ponto or "pack 2 on" in texto_sem_ponto:
     log_e_falar("Pack two on, check.")
-  elif "flaps one" in texto_limpo or "flaps 1" in texto_limpo:
+  elif "flaps one" in texto_sem_ponto or "flaps 1" in texto_sem_ponto:
     log_e_falar("Speed check, flaps 1.", "Flaps 1")
     pyautogui.press("f7")
-  elif "flaps two" in texto_limpo or "flaps 2" in texto_limpo:
+  elif "flaps two" in texto_sem_ponto or "flaps 2" in texto_sem_ponto:
     log_e_falar("Speed check, flaps 2.", "Flaps 2")
     pyautogui.press("f7")
     pyautogui.press("f7")
-  elif "flaps three" in texto_limpo or "flaps 3" in texto_limpo:
+  elif "flaps three" in texto_sem_ponto or "flaps 3" in texto_sem_ponto:
     log_e_falar("Speed check, flaps 3.", "Flaps 3")
     pyautogui.press("f7")
     pyautogui.press("f7")
     pyautogui.press("f7")
-  elif "flaps full" in texto_limpo:
+  elif "flaps full" in texto_sem_ponto:
     log_e_falar("Speed check, flaps full.", "Flaps full")
     pyautogui.press("f8")
-  elif "arm spoilers" in texto_limpo or "armar spoilers" in texto_limpo:
+  elif "arm spoilers" in texto_sem_ponto or "armar spoilers" in texto_sem_ponto:
     pyautogui.hotkey("shift", "/")
-  elif "cabin crew takeoff" in texto_limpo or "crew takeoff" in texto_limpo:
+  elif "cabin crew takeoff" in texto_sem_ponto or "crew takeoff" in texto_sem_ponto:
     log_e_falar("Cabin crew, takeoff.", "Tripulação decolagem")
     pyautogui.hotkey("ctrl", "shift", "a")
     estado_voo["tripulacao_dec_disparada"] = True
-  elif "cabin crew landing" in texto_limpo or "crew landing" in texto_limpo:
+  elif "cabin crew landing" in texto_sem_ponto or "crew landing" in texto_sem_ponto:
     log_e_falar("Cabin crew, landing.", "Tripulação pouso")
     pyautogui.hotkey("ctrl", "shift", "a")
     estado_voo["tripulacao_pouso_disparada"] = True
