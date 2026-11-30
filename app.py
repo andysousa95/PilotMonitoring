@@ -468,6 +468,35 @@ def falar_tts_piper(texto):
       target=falar_tts_piper_sincrono, args=(texto,), daemon=True
   ).start()
 
+def _obter_dispositivo_wasapi_fallback(kind):
+  try:
+    hostapis = sd.query_hostapis()
+    wasapi_idx = next(
+        (i for i, h in enumerate(hostapis) if "WASAPI" in h["name"].upper()),
+        None,
+    )
+    if wasapi_idx is None:
+      return None
+
+    wasapi_info = hostapis[wasapi_idx]
+    chave_default = (
+        "default_input_device" if kind == "input" else "default_output_device"
+    )
+    dev_padrao_wasapi = wasapi_info.get(chave_default, -1)
+    if dev_padrao_wasapi is not None and dev_padrao_wasapi >= 0:
+      return dev_padrao_wasapi
+
+    all_devices = sd.query_devices()
+    chave_canais = (
+        "max_input_channels" if kind == "input" else "max_output_channels"
+    )
+    for i, d in enumerate(all_devices):
+      if d["hostapi"] == wasapi_idx and d.get(chave_canais, 0) > 0:
+        return i
+  except Exception:
+    pass
+  return None
+
 
 def tocar_audio_sincrono(nome_arquivo):
   """Toca um .wav aguardando terminar."""
@@ -485,12 +514,23 @@ def tocar_audio_sincrono(nome_arquivo):
             config_volumes["app_volume"]
         )
         out_dev = config_volumes["output_device"]
-        audio_prep, sr_prep = _preparar_audio_para_saida(
-            audio_ajustado, sr, out_dev
-        )
-        sd.play(audio_prep, samplerate=sr_prep, device=out_dev)
-        sd.wait()
-        return True
+        try:
+          audio_prep, sr_prep = _preparar_audio_para_saida(
+              audio_ajustado, sr, out_dev
+          )
+          sd.play(audio_prep, samplerate=sr_prep, device=out_dev)
+          sd.wait()
+          return True
+        except Exception:
+          fallback_out = _obter_dispositivo_wasapi_fallback("output")
+          if fallback_out is not None and fallback_out != out_dev:
+            audio_prep, sr_prep = _preparar_audio_para_saida(
+                audio_ajustado, sr, fallback_out
+            )
+            sd.play(audio_prep, samplerate=sr_prep, device=fallback_out)
+            sd.wait()
+            return True
+          raise
     except Exception as e:
       atualizar_gui_logs(f"⚠️ Erro ao reproduzir áudio: {e}\n", "#ff5252")
   return False
@@ -828,11 +868,16 @@ def loop_escuta():
   gravando = False
   buffer_fala = []
   blocos_silencio = 0
-  usar_default_fallback = False
+  usar_fallback_wasapi = False
+  ultimo_erro_logado = None
 
   while True:
     try:
-      in_dev = None if usar_default_fallback else config_volumes["input_device"]
+      in_dev = (
+          _obter_dispositivo_wasapi_fallback("input")
+          if usar_fallback_wasapi
+          else config_volumes["input_device"]
+      )
       info_in = _consultar_info_dispositivo(in_dev, "input")
       sr_hw = int(round(info_in.get("default_samplerate") or SAMPLE_RATE))
       sr_stream = SAMPLE_RATE if sr_hw <= 0 else sr_hw
@@ -862,9 +907,13 @@ def loop_escuta():
           channels=1,
           callback=_callback_hw,
       ):
-        usar_default_fallback = False
+        usar_fallback_wasapi = False
+        ultimo_erro_logado = None
         while True:
-          if config_volumes["input_device"] != in_dev and not usar_default_fallback:
+          if (
+              config_volumes["input_device"] != in_dev
+              and not usar_fallback_wasapi
+          ):
             break
 
           try:
@@ -908,18 +957,20 @@ def loop_escuta():
                 if texto_final:
                   tratar_comando_voz(texto_final)
     except Exception as e:
-      if config_volumes["input_device"] is not None and not usar_default_fallback:
-        usar_default_fallback = True
-        atualizar_gui_logs(
-            "⚠️ Falha no dispositivo selecionado; a tentar entrada padrão...\n",
-            "#ffab00",
-        )
+      if not usar_fallback_wasapi:
+        usar_fallback_wasapi = True
+        msg = "⚠️ Falha no dispositivo selecionado; a tentar entrada WASAPI padrão...\n"
+        if msg != ultimo_erro_logado:
+          atualizar_gui_logs(msg, "#ffab00")
+          ultimo_erro_logado = msg
         time.sleep(1)
       else:
-        usar_default_fallback = False
-        atualizar_gui_logs(f"⚠️ Erro no microfone: {e}\n", "#ffab00")
-        time.sleep(2)
-
+        usar_fallback_wasapi = False
+        msg = f"⚠️ Erro no microfone: {e}\n"
+        if msg != ultimo_erro_logado:
+          atualizar_gui_logs(msg, "#ffab00")
+          ultimo_erro_logado = msg
+        time.sleep(3)
 
 def listar_dispositivos_reais():
   try:
