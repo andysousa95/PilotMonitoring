@@ -55,5 +55,5 @@ jobs:
       - name: Publicar artefato do executável
         uses: actions/upload-artifact@v4
         with:
-          name: PilotMonitoring-A320NBW-Windows
-          path: dist/PilotMonitoring_A320NFBW.exe
+          name: PilotMonitoring-A320neo-Windows
+          path: dist/PilotMonitoring_A320neo.exe
