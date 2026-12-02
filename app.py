@@ -268,26 +268,30 @@ def numero_para_fraseologia(texto):
 
 
 def extrair_numero_fcu(texto):
-  """Extrai qualquer número falado ('278', 'two seven eight', 'five thousand')."""
+  """Extrai números falados ('278', 'two seven eight', '7500', 'seven thousand five hundred')."""
   limpo = re.sub(r"[^\w\s]", "", texto.lower())
 
+  # Caso 1: Dígitos diretos ("278", "7500", "320", "250")
   junto = re.sub(r"(?<=\d)\s+(?=\d)", "", limpo)
   match = re.search(r"\d+", junto)
   if match:
     return int(match.group())
 
   palavras = limpo.split()
+
+  # Caso 2: Milhar + centena por extenso ("seven thousand five hundred" -> 7500)
   if "thousand" in palavras:
     idx = palavras.index("thousand")
     milhar = DIGITOS.get(palavras[idx - 1], 0) if idx > 0 else 0
-    centena = (
-        DIGITOS.get(palavras[idx + 1], 0) * 100
-        if idx + 1 < len(palavras) and palavras[idx + 1] in DIGITOS
-        else 0
-    )
+    centena = 0
+    if idx + 1 < len(palavras) and palavras[idx + 1] in DIGITOS:
+      centena = DIGITOS[palavras[idx + 1]] * 100
+      if idx + 2 < len(palavras) and palavras[idx + 2] == "hundred":
+        pass
     if milhar > 0:
       return (milhar * 1000) + centena
 
+  # Caso 3: Dígito a dígito por extenso ("two seven eight" -> 278)
   sequencia = "".join(str(DIGITOS[p]) for p in palavras if p in DIGITOS)
   return int(sequencia) if sequencia else None
 
@@ -299,7 +303,7 @@ def setar_heading(hdg):
     )
     return
 
-  hdg_alvo = 360 if hdg == 0 else int(hdg)
+  hdg_alvo = 360 if int(hdg) == 0 else int(hdg)
   hdg_formatado = f"{hdg_alvo:03d}"
 
   if not sm or not ae:
@@ -313,10 +317,15 @@ def setar_heading(hdg):
     if evento_hdg is not None:
       evento_hdg(hdg_alvo)
     if aq is not None:
-      try:
-        aq.set("AUTOPILOT_HEADING_LOCK_DIR", hdg_alvo)
-      except Exception:
-        pass
+      for var_hdg in (
+          "AUTOPILOT_HEADING_LOCK_DIR",
+          "AUTOPILOT_HEADING_SLOT_INDEX",
+      ):
+        try:
+          if var_hdg == "AUTOPILOT_HEADING_LOCK_DIR":
+            aq.set(var_hdg, float(hdg_alvo))
+        except Exception:
+          pass
     log_e_falar(f"Heading {hdg_formatado} set.")
   except Exception as e:
     atualizar_gui_logs(f"❌ Erro SimConnect (HDG): {e}\n", "#ff5252")
@@ -347,15 +356,45 @@ def setar_altitude_ou_fl(valor, eh_fl=True):
     if evento_alt is not None:
       evento_alt(altitude_pes)
     if aq is not None:
-      for var_nome in ("AUTOPILOT_ALTITUDE_LOCK_VAR", "AP_ALT_VAR_SET_ENGLISH"):
+      for var_nome in ("AUTOPILOT_ALTITUDE_LOCK_VAR",):
         try:
-          aq.set(var_nome, altitude_pes)
+          aq.set(var_nome, float(altitude_pes))
           break
         except Exception:
           continue
     log_e_falar(texto_fala)
   except Exception as e:
     atualizar_gui_logs(f"❌ Erro SimConnect (ALT): {e}\n", "#ff5252")
+
+
+def setar_speed(spd):
+  if not (100 <= spd <= 399):
+    atualizar_gui_logs(
+        f"⚠️ Speed inválida: {spd} kt (use 100 a 399)\n", "#ff5252"
+    )
+    return
+
+  spd_alvo = int(spd)
+  if not sm or not ae:
+    atualizar_gui_logs(
+        "⚠️ MSFS/SimConnect desconectado: comando SPD não enviado.\n", "#ffab00"
+    )
+    return
+
+  try:
+    evento_spd = ae.find("AP_SPD_VAR_SET")
+    if evento_spd is not None:
+      evento_spd(spd_alvo)
+    if aq is not None:
+      for var_spd in ("AUTOPILOT_AIRSPEED_HOLD_VAR",):
+        try:
+          aq.set(var_spd, float(spd_alvo))
+          break
+        except Exception:
+          continue
+    log_e_falar(f"Speed {spd_alvo} knots set.")
+  except Exception as e:
+    atualizar_gui_logs(f"❌ Erro SimConnect (SPD): {e}\n", "#ff5252")
 
 
 # ==========================================
@@ -744,22 +783,74 @@ def resolver_checklist_por_voz(texto_limpo):
       return MAPA_CHECKLISTS[gatilho]
   return None
 
+def aplicar_flaps(estagio, texto_fala, arquivo_audio):
+  log_e_falar(texto_fala, arquivo_audio)
+  enviou_simconnect = False
+  if ae is not None:
+    mapa_eventos = {
+        1: ("FLAPS_1", "FLAPS_INCR"),
+        2: ("FLAPS_2", "FLAPS_INCR"),
+        3: ("FLAPS_3", "FLAPS_INCR"),
+        4: ("FLAPS_DOWN", "FLAPS_INCR"),
+    }
+    evt_direto, evt_incr = mapa_eventos.get(estagio, ("FLAPS_INCR", "FLAPS_INCR"))
+    try:
+      evt = ae.find(evt_direto)
+      if evt is not None:
+        evt(0)
+        enviou_simconnect = True
+    except Exception:
+      pass
+
+    if not enviou_simconnect:
+      try:
+        passos = estagio if estagio in (1, 2, 3) else 4
+        evt_i = ae.find(evt_incr)
+        if evt_i is not None:
+          for _ in range(passos):
+            evt_i(0)
+          enviou_simconnect = True
+      except Exception:
+        pass
+
+  if not enviou_simconnect:
+    if estagio == 1:
+      pyautogui.press("f7")
+    elif estagio == 2:
+      pyautogui.press("f7")
+      pyautogui.press("f7")
+    elif estagio == 3:
+      pyautogui.press("f7")
+      pyautogui.press("f7")
+      pyautogui.press("f7")
+    elif estagio == 4:
+      pyautogui.press("f8")
+
 
 def tratar_comando_voz(texto):
   global estado_checklist, estado_voo
   texto_limpo = re.sub(r"[^\w\s\.]", "", texto.lower()).strip()
-  texto_sem_ponto = texto_limpo.replace(".", " ")
-  texto_sem_ponto = re.sub(r"\s+", " ", texto_sem_ponto).strip()
+  texto_sem_ponto = re.sub(r"\s+", " ", texto_limpo.replace(".", " ")).strip()
   if not texto_sem_ponto:
     return
 
   atualizar_gui_logs(f"🎙️ Comandante: {texto_sem_ponto}\n", "#f1f5f9")
 
-  # --- COMANDOS FCU (HEADING / FLIGHT LEVEL / ALTITUDE) ---
+  # --- COMANDOS FCU (HEADING / SPEED / FLIGHT LEVEL / ALTITUDE) ---
   if "heading" in texto_sem_ponto or re.search(r"\bhdg\b", texto_sem_ponto):
     hdg = extrair_numero_fcu(texto_sem_ponto)
     if hdg is not None:
       setar_heading(hdg)
+      return
+
+  if (
+      "speed" in texto_sem_ponto
+      or re.search(r"\bspd\b", texto_sem_ponto)
+      or "knots" in texto_sem_ponto
+  ):
+    spd = extrair_numero_fcu(texto_sem_ponto)
+    if spd is not None:
+      setar_speed(spd)
       return
 
   if (
@@ -785,8 +876,12 @@ def tratar_comando_voz(texto):
           or bool(re.search(r"\bfl\b", texto_sem_ponto))
           or bool(re.search(r"\bf\s+l\b", texto_sem_ponto))
       )
-      if not eh_fl and valor < 500 and "feet" not in texto_sem_ponto and not re.search(r"\bft\b", texto_sem_ponto):
-        # Evita confundir "set 3" ou comando curto sem unidade
+      if (
+          not eh_fl
+          and valor < 500
+          and "feet" not in texto_sem_ponto
+          and not re.search(r"\bft\b", texto_sem_ponto)
+      ):
         return
       setar_altitude_ou_fl(valor, eh_fl=eh_fl)
       return
@@ -805,20 +900,13 @@ def tratar_comando_voz(texto):
   elif "pack two on" in texto_sem_ponto or "pack 2 on" in texto_sem_ponto:
     log_e_falar("Pack two on, check.")
   elif "flaps one" in texto_sem_ponto or "flaps 1" in texto_sem_ponto:
-    log_e_falar("Speed check, flaps 1.", "Flaps 1")
-    pyautogui.press("f7")
+    aplicar_flaps(1, "Speed check, flaps 1.", "Flaps 1")
   elif "flaps two" in texto_sem_ponto or "flaps 2" in texto_sem_ponto:
-    log_e_falar("Speed check, flaps 2.", "Flaps 2")
-    pyautogui.press("f7")
-    pyautogui.press("f7")
+    aplicar_flaps(2, "Speed check, flaps 2.", "Flaps 2")
   elif "flaps three" in texto_sem_ponto or "flaps 3" in texto_sem_ponto:
-    log_e_falar("Speed check, flaps 3.", "Flaps 3")
-    pyautogui.press("f7")
-    pyautogui.press("f7")
-    pyautogui.press("f7")
+    aplicar_flaps(3, "Speed check, flaps 3.", "Flaps 3")
   elif "flaps full" in texto_sem_ponto:
-    log_e_falar("Speed check, flaps full.", "Flaps full")
-    pyautogui.press("f8")
+    aplicar_flaps(4, "Speed check, flaps full.", "Flaps full")
   elif "arm spoilers" in texto_sem_ponto or "armar spoilers" in texto_sem_ponto:
     pyautogui.hotkey("shift", "/")
   elif "cabin crew takeoff" in texto_sem_ponto or "crew takeoff" in texto_sem_ponto:
@@ -829,7 +917,6 @@ def tratar_comando_voz(texto):
     log_e_falar("Cabin crew, landing.", "Tripulação pouso")
     pyautogui.hotkey("ctrl", "shift", "a")
     estado_voo["tripulacao_pouso_disparada"] = True
-
 
 # ==========================================
 # CAPTURA DE ÁUDIO & MEDIDOR VU (SIMPLES)
