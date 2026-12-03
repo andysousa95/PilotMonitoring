@@ -337,22 +337,83 @@ def setar_heading(hdg):
     return
 
   try:
-    evento_hdg = ae.find("HEADING_BUG_SET")
-    if evento_hdg is not None:
-      evento_hdg(hdg_alvo)
+    _disparar_evento_seguro("HEADING_BUG_SET", hdg_alvo)
     if aq is not None:
-      for var_hdg in (
-          "AUTOPILOT_HEADING_LOCK_DIR",
-          "AUTOPILOT_HEADING_SLOT_INDEX",
-      ):
-        try:
-          if var_hdg == "AUTOPILOT_HEADING_LOCK_DIR":
-            aq.set(var_hdg, float(hdg_alvo))
-        except Exception:
-          pass
+      try:
+        aq.set("AUTOPILOT HEADING LOCK DIR", float(hdg_alvo))
+      except Exception:
+        pass
+
+    time.sleep(0.08)
+    atual = _ler_var_segura(
+        ["AUTOPILOT HEADING LOCK DIR", "AUTOPILOT_HEADING_LOCK_DIR"]
+    )
+
+    if atual is not None and 1 <= atual <= 360:
+      atual_int = int(round(atual)) % 360
+      if atual_int == 0:
+        atual_int = 360
+      alvo_mod = hdg_alvo % 360
+      if alvo_mod == 0:
+        alvo_mod = 360
+
+      diff = (alvo_mod - atual_int) % 360
+      if 0 < diff <= 5:
+        for _ in range(diff):
+          _disparar_evento_seguro("HEADING_BUG_INC", 0)
+          time.sleep(0.03)
+      elif diff >= 355:
+        for _ in range(360 - diff):
+          _disparar_evento_seguro("HEADING_BUG_DEC", 0)
+          time.sleep(0.03)
+
     log_e_falar(f"Heading {hdg_formatado} set.")
   except Exception as e:
     atualizar_gui_logs(f"❌ Erro SimConnect (HDG): {e}\n", "#ff5252")
+
+
+def setar_speed(spd):
+  if not (100 <= spd <= 399):
+    atualizar_gui_logs(
+        f"⚠️ Speed inválida: {spd} kt (use 100 a 399)\n", "#ff5252"
+    )
+    return
+
+  spd_alvo = int(spd)
+
+  if not sm or not ae:
+    atualizar_gui_logs(
+        "⚠️ MSFS/SimConnect desconectado: comando SPD não enviado.\n", "#ffab00"
+    )
+    return
+
+  try:
+    _disparar_evento_seguro("AP_SPD_VAR_SET", spd_alvo)
+    if aq is not None:
+      try:
+        aq.set("AUTOPILOT AIRSPEED HOLD VAR", float(spd_alvo))
+      except Exception:
+        pass
+
+    time.sleep(0.08)
+    atual = _ler_var_segura(
+        ["AUTOPILOT AIRSPEED HOLD VAR", "AUTOPILOT_AIRSPEED_HOLD_VAR"]
+    )
+
+    if atual is not None and 100 <= atual <= 399:
+      diff = spd_alvo - int(round(atual))
+      if 0 < diff <= 5:
+        for _ in range(diff):
+          _disparar_evento_seguro("AP_SPD_VAR_INC", 0)
+          time.sleep(0.03)
+      elif -5 <= diff < 0:
+        for _ in range(abs(diff)):
+          _disparar_evento_seguro("AP_SPD_VAR_DEC", 0)
+          time.sleep(0.03)
+
+    log_e_falar(f"Speed {spd_alvo} knots set.")
+  except Exception as e:
+    atualizar_gui_logs(f"❌ Erro SimConnect (SPD): {e}\n", "#ff5252")
 
 
 def setar_altitude_ou_fl(valor, eh_fl=True):
@@ -389,49 +450,6 @@ def setar_altitude_ou_fl(valor, eh_fl=True):
     log_e_falar(texto_fala)
   except Exception as e:
     atualizar_gui_logs(f"❌ Erro SimConnect (ALT): {e}\n", "#ff5252")
-
-
-def setar_speed(spd):
-  if not (100 <= spd <= 399):
-    atualizar_gui_logs(
-        f"⚠️ Speed inválida: {spd} kt (use 100 a 399)\n", "#ff5252"
-    )
-    return
-
-  spd_alvo = int(spd)
-
-  if not sm or not ae:
-    atualizar_gui_logs(
-        "⚠️ MSFS/SimConnect desconectado: comando SPD não enviado.\n", "#ffab00"
-    )
-    return
-
-  try:
-    _disparar_evento_seguro("AP_SPD_VAR_SET", spd_alvo)
-    if aq is not None:
-      try:
-        aq.set("AUTOPILOT AIRSPEED HOLD VAR", float(spd_alvo))
-      except Exception:
-        pass
-
-    time.sleep(0.08)
-    atual = _ler_var_segura(
-        ["AUTOPILOT AIRSPEED HOLD VAR", "AUTOPILOT_AIRSPEED_HOLD_VAR"]
-    )
-
-    if atual is not None:
-      atual_int = int(round(atual))
-      diff = spd_alvo - atual_int
-      if diff > 0:
-        for _ in range(min(diff, 150)):
-          _disparar_evento_seguro("AP_SPD_VAR_INC", 0)
-      elif diff < 0:
-        for _ in range(min(abs(diff), 150)):
-          _disparar_evento_seguro("AP_SPD_VAR_DEC", 0)
-
-    log_e_falar(f"Speed {spd_alvo} knots set.")
-  except Exception as e:
-    atualizar_gui_logs(f"❌ Erro SimConnect (SPD): {e}\n", "#ff5252")
 
 
 # ==========================================
