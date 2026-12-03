@@ -295,6 +295,30 @@ def extrair_numero_fcu(texto):
   sequencia = "".join(str(DIGITOS[p]) for p in palavras if p in DIGITOS)
   return int(sequencia) if sequencia else None
 
+def _disparar_evento_seguro(nome_evento, valor=0):
+  if ae is None:
+    return False
+  try:
+    evt = ae.find(nome_evento)
+    if evt is not None:
+      evt(int(valor))
+      return True
+  except Exception:
+    pass
+  return False
+
+
+def _ler_var_segura(nomes_var):
+  if aq is None:
+    return None
+  for nome in nomes_var:
+    try:
+      val = aq.get(nome)
+      if val is not None:
+        return float(val)
+    except Exception:
+      continue
+  return None
 
 def setar_heading(hdg):
   if not (0 <= hdg <= 360):
@@ -375,6 +399,7 @@ def setar_speed(spd):
     return
 
   spd_alvo = int(spd)
+
   if not sm or not ae:
     atualizar_gui_logs(
         "⚠️ MSFS/SimConnect desconectado: comando SPD não enviado.\n", "#ffab00"
@@ -382,16 +407,28 @@ def setar_speed(spd):
     return
 
   try:
-    evento_spd = ae.find("AP_SPD_VAR_SET")
-    if evento_spd is not None:
-      evento_spd(spd_alvo)
+    _disparar_evento_seguro("AP_SPD_VAR_SET", spd_alvo)
     if aq is not None:
-      for var_spd in ("AUTOPILOT_AIRSPEED_HOLD_VAR",):
-        try:
-          aq.set(var_spd, float(spd_alvo))
-          break
-        except Exception:
-          continue
+      try:
+        aq.set("AUTOPILOT AIRSPEED HOLD VAR", float(spd_alvo))
+      except Exception:
+        pass
+
+    time.sleep(0.08)
+    atual = _ler_var_segura(
+        ["AUTOPILOT AIRSPEED HOLD VAR", "AUTOPILOT_AIRSPEED_HOLD_VAR"]
+    )
+
+    if atual is not None:
+      atual_int = int(round(atual))
+      diff = spd_alvo - atual_int
+      if diff > 0:
+        for _ in range(min(diff, 150)):
+          _disparar_evento_seguro("AP_SPD_VAR_INC", 0)
+      elif diff < 0:
+        for _ in range(min(abs(diff), 150)):
+          _disparar_evento_seguro("AP_SPD_VAR_DEC", 0)
+
     log_e_falar(f"Speed {spd_alvo} knots set.")
   except Exception as e:
     atualizar_gui_logs(f"❌ Erro SimConnect (SPD): {e}\n", "#ff5252")
