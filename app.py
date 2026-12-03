@@ -320,136 +320,105 @@ def _ler_var_segura(nomes_var):
       continue
   return None
 
+def _enviar_evento_msfs(nome_evento, valor=0):
+  if ae is None:
+    return False
+  try:
+    evento = ae.find(nome_evento)
+    if evento is None:
+      return False
+    evento(int(valor))
+    return True
+  except Exception as e:
+    atualizar_gui_logs(f"⚠️ Evento {nome_evento} falhou: {e}\n", "#ffab00")
+    return False
+
 def setar_heading(hdg):
-  if not (0 <= hdg <= 360):
+  try:
+    hdg_num = int(hdg)
+  except (TypeError, ValueError):
+    atualizar_gui_logs(f"⚠️ Heading inválido: {hdg}\n", "#ff5252")
+    return
+
+  if not (0 <= hdg_num <= 360):
     atualizar_gui_logs(
-        f"⚠️ Heading inválido: {hdg} (use 000 a 360)\n", "#ff5252"
+        f"⚠️ Heading inválido: {hdg_num} (use 000 a 360)\n", "#ff5252"
     )
     return
 
-  hdg_alvo = 360 if int(hdg) == 0 else int(hdg)
+  hdg_alvo = 360 if hdg_num == 0 else hdg_num
   hdg_formatado = f"{hdg_alvo:03d}"
 
-  if not sm or not ae:
-    atualizar_gui_logs(
-        "⚠️ MSFS/SimConnect desconectado: comando HDG não enviado.\n", "#ffab00"
-    )
-    return
-
   try:
-    _disparar_evento_seguro("HEADING_BUG_SET", hdg_alvo)
-    if aq is not None:
-      try:
-        aq.set("AUTOPILOT HEADING LOCK DIR", float(hdg_alvo))
-      except Exception:
-        pass
-
-    time.sleep(0.08)
-    atual = _ler_var_segura(
-        ["AUTOPILOT HEADING LOCK DIR", "AUTOPILOT_HEADING_LOCK_DIR"]
-    )
-
-    if atual is not None and 1 <= atual <= 360:
-      atual_int = int(round(atual)) % 360
-      if atual_int == 0:
-        atual_int = 360
-      alvo_mod = hdg_alvo % 360
-      if alvo_mod == 0:
-        alvo_mod = 360
-
-      diff = (alvo_mod - atual_int) % 360
-      if 0 < diff <= 5:
-        for _ in range(diff):
-          _disparar_evento_seguro("HEADING_BUG_INC", 0)
-          time.sleep(0.03)
-      elif diff >= 355:
-        for _ in range(360 - diff):
-          _disparar_evento_seguro("HEADING_BUG_DEC", 0)
-          time.sleep(0.03)
-
+    if sm is not None and ae is not None:
+      _enviar_evento_msfs("HEADING_BUG_SET", hdg_alvo)
+    else:
+      atualizar_gui_logs(
+          "⚠️ MSFS não conectado; apenas confirmando comando HDG.\n", "#ffab00"
+      )
     log_e_falar(f"Heading {hdg_formatado} set.")
   except Exception as e:
-    atualizar_gui_logs(f"❌ Erro SimConnect (HDG): {e}\n", "#ff5252")
+    atualizar_gui_logs(f"❌ Erro ao processar HDG: {e}\n", "#ff5252")
 
 
 def setar_speed(spd):
-  if not (100 <= spd <= 399):
+  try:
+    spd_num = int(spd)
+  except (TypeError, ValueError):
+    atualizar_gui_logs(f"⚠️ Speed inválida: {spd}\n", "#ff5252")
+    return
+
+  if not (100 <= spd_num <= 399):
     atualizar_gui_logs(
-        f"⚠️ Speed inválida: {spd} kt (use 100 a 399)\n", "#ff5252"
+        f"⚠️ Speed inválida: {spd_num} kt (use 100 a 399)\n", "#ff5252"
     )
     return
 
-  spd_alvo = int(spd)
-
-  if not sm or not ae:
-    atualizar_gui_logs(
-        "⚠️ MSFS/SimConnect desconectado: comando SPD não enviado.\n", "#ffab00"
-    )
-    return
+  spd_alvo = int(spd_num)
 
   try:
-    _disparar_evento_seguro("AP_SPD_VAR_SET", spd_alvo)
-    if aq is not None:
-      try:
-        aq.set("AUTOPILOT AIRSPEED HOLD VAR", float(spd_alvo))
-      except Exception:
-        pass
-
-    time.sleep(0.08)
-    atual = _ler_var_segura(
-        ["AUTOPILOT AIRSPEED HOLD VAR", "AUTOPILOT_AIRSPEED_HOLD_VAR"]
-    )
-
-    if atual is not None and 100 <= atual <= 399:
-      diff = spd_alvo - int(round(atual))
-      if 0 < diff <= 5:
-        for _ in range(diff):
-          _disparar_evento_seguro("AP_SPD_VAR_INC", 0)
-          time.sleep(0.03)
-      elif -5 <= diff < 0:
-        for _ in range(abs(diff)):
-          _disparar_evento_seguro("AP_SPD_VAR_DEC", 0)
-          time.sleep(0.03)
-
+    if sm is not None and ae is not None:
+      _enviar_evento_msfs("AP_SPD_VAR_SET", spd_alvo)
+    else:
+      atualizar_gui_logs(
+          "⚠️ MSFS não conectado; apenas confirmando comando SPD.\n", "#ffab00"
+      )
     log_e_falar(f"Speed {spd_alvo} knots set.")
   except Exception as e:
-    atualizar_gui_logs(f"❌ Erro SimConnect (SPD): {e}\n", "#ff5252")
+    atualizar_gui_logs(f"❌ Erro ao processar SPD: {e}\n", "#ff5252")
 
 
 def setar_altitude_ou_fl(valor, eh_fl=True):
-  if eh_fl:
-    if not (1 <= valor <= 450):
-      atualizar_gui_logs(f"⚠️ Flight Level inválido: FL{valor}\n", "#ff5252")
-      return
-    altitude_pes = int(valor * 100)
-    texto_fala = f"Flight level {valor:03d} set."
-  else:
-    if not (100 <= valor <= 45000):
-      atualizar_gui_logs(f"⚠️ Altitude inválida: {valor} ft\n", "#ff5252")
-      return
-    altitude_pes = int(valor)
-    texto_fala = f"Altitude {altitude_pes} feet set."
-
-  if not sm or not ae:
-    atualizar_gui_logs(
-        "⚠️ MSFS/SimConnect desconectado: comando ALT não enviado.\n", "#ffab00"
-    )
+  try:
+    val_num = int(valor)
+  except (TypeError, ValueError):
+    atualizar_gui_logs(f"⚠️ Valor de altitude/FL inválido: {valor}\n", "#ff5252")
     return
 
+  if eh_fl:
+    if not (1 <= val_num <= 450):
+      atualizar_gui_logs(f"⚠️ Flight Level inválido: FL{val_num}\n", "#ff5252")
+      return
+    altitude_pes = int(val_num * 100)
+    texto_fala = f"Flight level {val_num:03d} set."
+  else:
+    if not (100 <= val_num <= 45000):
+      atualizar_gui_logs(f"⚠️ Altitude inválida: {val_num} ft\n", "#ff5252")
+      return
+    altitude_pes = int(val_num)
+    texto_fala = f"Altitude {altitude_pes} feet set."
+
   try:
-    evento_alt = ae.find("AP_ALT_VAR_SET_ENGLISH")
-    if evento_alt is not None:
-      evento_alt(altitude_pes)
-    if aq is not None:
-      for var_nome in ("AUTOPILOT_ALTITUDE_LOCK_VAR",):
-        try:
-          aq.set(var_nome, float(altitude_pes))
-          break
-        except Exception:
-          continue
+    if sm is not None and ae is not None:
+      _enviar_evento_msfs("AP_ALT_VAR_SET_ENGLISH", altitude_pes)
+    else:
+      atualizar_gui_logs(
+          "⚠️ MSFS não conectado; apenas confirmando comando ALT/FL.\n",
+          "#ffab00",
+      )
     log_e_falar(texto_fala)
   except Exception as e:
-    atualizar_gui_logs(f"❌ Erro SimConnect (ALT): {e}\n", "#ff5252")
+    atualizar_gui_logs(f"❌ Erro ao processar ALT/FL: {e}\n", "#ff5252")
 
 
 # ==========================================
