@@ -1069,7 +1069,7 @@ def listar_dispositivos_reais():
 # INTERFACE GRÁFICA MODERNA (AIRBUS ECAM STYLE)
 # ==========================================
 root = tk.Tk()
-root.title("PilotMonitoring FBW — A320neo Copilot")
+root.title("Pilot Monitoring FBW A2NX")
 root.geometry("680x760")
 root.configure(bg="#0b0e14")
 

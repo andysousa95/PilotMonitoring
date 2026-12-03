@@ -1,4 +1,4 @@
-name: Build PilotMonitoring EXE
+name: Build Pilot Monitoring FBW A2NX EXE
 
 on:
   push:
@@ -40,14 +40,16 @@ jobs:
 
       - name: Empacotar executável com PyInstaller
         run: |
-          python -m PyInstaller --noconfirm --onefile --windowed --name "PilotMonitoring_A320neo" `
+          python -m PyInstaller --noconfirm --onefile --windowed --name "Pilot Monitoring FBW A2NX" `
             --add-data "whisper-model;whisper-model" `
             --add-data "audio;audio" `
             --add-data "piper-voice;piper-voice" `
             --collect-all faster_whisper `
             --collect-all piper `
+            --collect-binaries piper `
             --collect-all onnxruntime `
             --collect-all SimConnect `
+            --hidden-import "piper.espeakbridge" `
             --hidden-import "sounddevice" `
             --hidden-import "pyautogui" `
             app.py
@@ -55,5 +57,5 @@ jobs:
       - name: Publicar artefato do executável
         uses: actions/upload-artifact@v4
         with:
-          name: PilotMonitoring-A320neo-Windows
-          path: dist/PilotMonitoring_A320neo.exe
+          name: Pilot-Monitoring-FBW-A2NX
+          path: "dist/Pilot Monitoring FBW A2NX.exe"
