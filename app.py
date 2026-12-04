@@ -469,11 +469,11 @@ def obter_duracao_wav(nome_arquivo):
 
 
 def falar_tts_piper_sincrono(texto):
-  """Fala via Piper TTS aguardando terminar (evita sobreposição de áudios)."""
+  """Fala via Piper TTS com proteção total para nunca derrubar o app."""
   if piper_voice is None:
     return
-  with audio_lock:
-    try:
+  try:
+    with audio_lock:
       texto_voz = numero_para_fraseologia(texto)
       chunks = [
           chunk.audio_float_array
@@ -484,15 +484,24 @@ def falar_tts_piper_sincrono(texto):
             config_volumes["app_volume"]
         )
         out_dev = config_volumes["output_device"]
-        sd.play(
-            audio_data,
-            samplerate=piper_voice.config.sample_rate,
-            device=out_dev,
-        )
-        sd.wait()
-    except Exception as e:
-      atualizar_gui_logs(f"⚠️ Erro Piper TTS: {e}\n", "#ffab00")
-
+        try:
+          sd.play(
+              audio_data,
+              samplerate=piper_voice.config.sample_rate,
+              device=out_dev,
+          )
+          sd.wait()
+        except Exception:
+          sd.play(
+              audio_data,
+              samplerate=piper_voice.config.sample_rate,
+              device=None,
+          )
+          sd.wait()
+  except BaseException as e:
+    atualizar_gui_logs(
+        f"⚠️ Piper TTS ignorado para evitar fechamento: {e}\n", "#ffab00"
+    )
 
 def falar_tts_piper(texto):
   threading.Thread(
