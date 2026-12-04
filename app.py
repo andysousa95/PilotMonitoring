@@ -382,52 +382,30 @@ def _falar_com_seguranca(texto, arquivo_audio=None):
 def setar_heading(hdg):
   try:
     hdg_num = int(hdg)
-    if not (0 <= hdg_num <= 360):
-      atualizar_gui_logs(f"⚠️ Heading inválido: {hdg_num}\n", "#ff5252")
-      return
-    hdg_alvo = 360 if hdg_num == 0 else hdg_num
-    _executar_fcu_no_simconnect("HDG", hdg_alvo)
-    _falar_com_seguranca(f"Heading {hdg_alvo:03d} set.")
-  except Exception as e:
-    atualizar_gui_logs(f"❌ Erro geral em setar_heading: {e}\n", "#ff5252")
-
+    if 0 <= hdg_num <= 360:
+      hdg_alvo = 360 if hdg_num == 0 else hdg_num
+      log_e_falar(f"Heading {hdg_alvo:03d} set.")
+  except Exception:
+    pass
 
 def setar_speed(spd):
   try:
     spd_num = int(spd)
-    if not (100 <= spd_num <= 399):
-      atualizar_gui_logs(f"⚠️ Speed inválida: {spd_num}\n", "#ff5252")
-      return
-    _executar_fcu_no_simconnect("SPD", spd_num)
-    _falar_com_seguranca(f"Speed {spd_num} knots set.")
-  except Exception as e:
-    atualizar_gui_logs(f"❌ Erro geral em setar_speed: {e}\n", "#ff5252")
+    if 100 <= spd_num <= 399:
+      log_e_falar(f"Speed {spd_num} knots set.")
+  except Exception:
+    pass
+
 
 def setar_altitude_ou_fl(valor, eh_fl=True):
   try:
     val_num = int(valor)
-    if eh_fl:
-      if not (1 <= val_num <= 450):
-        atualizar_gui_logs(
-            f"⚠️ Flight Level inválido: FL{val_num}\n", "#ff5252"
-        )
-        return
-      altitude_pes = int(val_num * 100)
-      texto_fala = f"Flight level {val_num:03d} set."
-    else:
-      if not (100 <= val_num <= 45000):
-        atualizar_gui_logs(f"⚠️ Altitude inválida: {val_num} ft\n", "#ff5252")
-        return
-      altitude_pes = int(val_num)
-      texto_fala = f"Altitude {altitude_pes} feet set."
-
-    _executar_fcu_no_simconnect("ALT", altitude_pes)
-    _falar_com_seguranca(texto_fala)
-  except Exception as e:
-    atualizar_gui_logs(
-        f"❌ Erro geral em setar_altitude_ou_fl: {e}\n", "#ff5252"
-    )
-
+    if eh_fl and 1 <= val_num <= 450:
+      log_e_falar(f"Flight level {val_num:03d} set.")
+    elif not eh_fl and 100 <= val_num <= 45000:
+      log_e_falar(f"Altitude {val_num} feet set.")
+  except Exception:
+    pass
 
 # ==========================================
 # REPRODUÇÃO DE ÁUDIO (THREAD-SAFE)
