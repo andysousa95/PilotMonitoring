@@ -1,4 +1,4 @@
-import os
+import faulthandler, os
 import queue
 import re
 import struct
@@ -1046,6 +1046,15 @@ def listar_dispositivos_reais():
         ("System Default Speaker", None)
     ]
 
+
+_fh_file = open(
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "fault_crash.log"
+    ),
+    "w",
+    encoding="utf-8",
+)
+faulthandler.enable(file=_fh_file, all_threads=True)
 
 # ==========================================
 # INTERFACE GRÁFICA MODERNA (AIRBUS ECAM STYLE)
