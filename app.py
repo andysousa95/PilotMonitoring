@@ -333,92 +333,100 @@ def _enviar_evento_msfs(nome_evento, valor=0):
     atualizar_gui_logs(f"⚠️ Evento {nome_evento} falhou: {e}\n", "#ffab00")
     return False
 
-def setar_heading(hdg):
-  try:
-    hdg_num = int(hdg)
-  except (TypeError, ValueError):
-    atualizar_gui_logs(f"⚠️ Heading inválido: {hdg}\n", "#ff5252")
-    return
+_fila_comandos_fcu = queue.Queue()
 
-  if not (0 <= hdg_num <= 360):
+
+def _executar_fcu_no_simconnect(tipo, valor):
+  if sm is None or ae is None:
     atualizar_gui_logs(
-        f"⚠️ Heading inválido: {hdg_num} (use 000 a 360)\n", "#ff5252"
+        f"⚠️ MSFS não conectado ({tipo}={valor}).\n", "#ffab00"
     )
     return
 
-  hdg_alvo = 360 if hdg_num == 0 else hdg_num
-  hdg_formatado = f"{hdg_alvo:03d}"
+  mapa_eventos = {
+      "HDG": "HEADING_BUG_SET",
+      "ALT": "AP_ALT_VAR_SET_ENGLISH",
+      "SPD": "AP_SPD_VAR_SET",
+  }
+  nome_evt = mapa_eventos.get(tipo)
+  if not nome_evt:
+    return
 
   try:
-    if sm is not None and ae is not None:
-      _enviar_evento_msfs("HEADING_BUG_SET", hdg_alvo)
+    evt = ae.find(nome_evt)
+    if evt is not None:
+      evt(int(valor))
+      atualizar_gui_logs(
+          f"✈️ SimConnect enviou {nome_evt} = {int(valor)}\n", "#00e5ff"
+      )
     else:
       atualizar_gui_logs(
-          "⚠️ MSFS não conectado; apenas confirmando comando HDG.\n", "#ffab00"
+          f"⚠️ Evento {nome_evt} não encontrado no SimConnect.\n", "#ffab00"
       )
-    log_e_falar(f"Heading {hdg_formatado} set.")
   except Exception as e:
-    atualizar_gui_logs(f"❌ Erro ao processar HDG: {e}\n", "#ff5252")
+    atualizar_gui_logs(f"❌ Falha em {nome_evt}: {e}\n", "#ff5252")
+
+
+def _falar_com_seguranca(texto, arquivo_audio=None):
+  atualizar_gui_logs(f"👨‍✈️ Copiloto: {texto}\n", "#00e5ff")
+  try:
+    if arquivo_audio and os.path.exists(
+        os.path.join(AUDIO_PATH, f"{arquivo_audio}.wav")
+    ):
+      tocar_audio(arquivo_audio)
+    elif piper_voice is not None:
+      falar_tts_piper(texto)
+  except Exception as e:
+    atualizar_gui_logs(f"⚠️ Falha de áudio/TTS: {e}\n", "#ffab00")
+
+def setar_heading(hdg):
+  try:
+    hdg_num = int(hdg)
+    if not (0 <= hdg_num <= 360):
+      atualizar_gui_logs(f"⚠️ Heading inválido: {hdg_num}\n", "#ff5252")
+      return
+    hdg_alvo = 360 if hdg_num == 0 else hdg_num
+    _executar_fcu_no_simconnect("HDG", hdg_alvo)
+    _falar_com_seguranca(f"Heading {hdg_alvo:03d} set.")
+  except Exception as e:
+    atualizar_gui_logs(f"❌ Erro geral em setar_heading: {e}\n", "#ff5252")
 
 
 def setar_speed(spd):
   try:
     spd_num = int(spd)
-  except (TypeError, ValueError):
-    atualizar_gui_logs(f"⚠️ Speed inválida: {spd}\n", "#ff5252")
-    return
-
-  if not (100 <= spd_num <= 399):
-    atualizar_gui_logs(
-        f"⚠️ Speed inválida: {spd_num} kt (use 100 a 399)\n", "#ff5252"
-    )
-    return
-
-  spd_alvo = int(spd_num)
-
-  try:
-    if sm is not None and ae is not None:
-      _enviar_evento_msfs("AP_SPD_VAR_SET", spd_alvo)
-    else:
-      atualizar_gui_logs(
-          "⚠️ MSFS não conectado; apenas confirmando comando SPD.\n", "#ffab00"
-      )
-    log_e_falar(f"Speed {spd_alvo} knots set.")
+    if not (100 <= spd_num <= 399):
+      atualizar_gui_logs(f"⚠️ Speed inválida: {spd_num}\n", "#ff5252")
+      return
+    _executar_fcu_no_simconnect("SPD", spd_num)
+    _falar_com_seguranca(f"Speed {spd_num} knots set.")
   except Exception as e:
-    atualizar_gui_logs(f"❌ Erro ao processar SPD: {e}\n", "#ff5252")
-
+    atualizar_gui_logs(f"❌ Erro geral em setar_speed: {e}\n", "#ff5252")
 
 def setar_altitude_ou_fl(valor, eh_fl=True):
   try:
     val_num = int(valor)
-  except (TypeError, ValueError):
-    atualizar_gui_logs(f"⚠️ Valor de altitude/FL inválido: {valor}\n", "#ff5252")
-    return
-
-  if eh_fl:
-    if not (1 <= val_num <= 450):
-      atualizar_gui_logs(f"⚠️ Flight Level inválido: FL{val_num}\n", "#ff5252")
-      return
-    altitude_pes = int(val_num * 100)
-    texto_fala = f"Flight level {val_num:03d} set."
-  else:
-    if not (100 <= val_num <= 45000):
-      atualizar_gui_logs(f"⚠️ Altitude inválida: {val_num} ft\n", "#ff5252")
-      return
-    altitude_pes = int(val_num)
-    texto_fala = f"Altitude {altitude_pes} feet set."
-
-  try:
-    if sm is not None and ae is not None:
-      _enviar_evento_msfs("AP_ALT_VAR_SET_ENGLISH", altitude_pes)
+    if eh_fl:
+      if not (1 <= val_num <= 450):
+        atualizar_gui_logs(
+            f"⚠️ Flight Level inválido: FL{val_num}\n", "#ff5252"
+        )
+        return
+      altitude_pes = int(val_num * 100)
+      texto_fala = f"Flight level {val_num:03d} set."
     else:
-      atualizar_gui_logs(
-          "⚠️ MSFS não conectado; apenas confirmando comando ALT/FL.\n",
-          "#ffab00",
-      )
-    log_e_falar(texto_fala)
+      if not (100 <= val_num <= 45000):
+        atualizar_gui_logs(f"⚠️ Altitude inválida: {val_num} ft\n", "#ff5252")
+        return
+      altitude_pes = int(val_num)
+      texto_fala = f"Altitude {altitude_pes} feet set."
+
+    _executar_fcu_no_simconnect("ALT", altitude_pes)
+    _falar_com_seguranca(texto_fala)
   except Exception as e:
-    atualizar_gui_logs(f"❌ Erro ao processar ALT/FL: {e}\n", "#ff5252")
+    atualizar_gui_logs(
+        f"❌ Erro geral em setar_altitude_ou_fl: {e}\n", "#ff5252"
+    )
 
 
 # ==========================================
