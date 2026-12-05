@@ -3,7 +3,6 @@ import os
 import queue
 import re
 import struct
-import subprocess
 import sys
 import threading
 import time
@@ -30,7 +29,7 @@ faulthandler.enable(file=_fh_file, all_threads=True)
 sm = None
 aq = None
 ae = None
-sim_lock = threading.Lock()
+fila_eventos_sim = queue.Queue()
 IS_FROZEN = getattr(sys, "frozen", False)
 
 if "DISPLAY" not in os.environ:
@@ -107,7 +106,7 @@ except Exception as e:
     )
     sys.exit(1)
 
-# Bloco Piper TTS (usado apenas fora do .exe para evitar crash nativo do espeakbridge)
+# Bloco Piper TTS (usado apenas fora do .exe)
 piper_voice = None
 if not IS_FROZEN:
     try:
@@ -312,29 +311,13 @@ def extrair_numero_fcu(texto):
     return int(sequencia) if sequencia else None
 
 
-def _enviar_evento_fcu_seguro(nome_evento, valor):
-    """Dispara evento do SimConnect com lock para evitar concorrência entre threads."""
-    if sm is None or ae is None:
-        return False
-    try:
-        with sim_lock:
-            evento = ae.find(nome_evento)
-            if evento is None:
-                return False
-            evento(int(valor))
-        return True
-    except BaseException as e:
-        try:
-            atualizar_gui_logs(
-                f"⚠️ Falha no evento {nome_evento} ({valor}): {e}\n", "#ffab00"
-            )
-        except Exception:
-            pass
-        return False
+def _enfileirar_evento_sim(nome_evento, valor=0):
+    """Enfileira evento para ser executado exclusivamente na thread dona do SimConnect."""
+    fila_eventos_sim.put((nome_evento, int(valor)))
 
 
 def _responder_comando_seguro(texto):
-    """Atualiza log e fala usando TTS seguro (SAPI5 no .exe / Piper no .py)."""
+    """Atualiza log e fala sem abrir subprocessos nem derrubar o executável."""
     try:
         atualizar_gui_logs(f"👨‍✈️ Copiloto: {texto}\n", "#00e5ff")
     except Exception:
@@ -342,11 +325,8 @@ def _responder_comando_seguro(texto):
 
     try:
         falar_tts_piper(texto)
-    except BaseException as e:
-        try:
-            atualizar_gui_logs(f"⚠️ Aviso TTS: {e}\n", "#ffab00")
-        except Exception:
-            pass
+    except BaseException:
+        pass
 
 
 def setar_heading(hdg):
@@ -359,7 +339,7 @@ def setar_heading(hdg):
             return
 
         hdg_alvo = 360 if hdg_num == 0 else hdg_num
-        _enviar_evento_fcu_seguro("HEADING_BUG_SET", hdg_alvo)
+        _enfileirar_evento_sim("HEADING_BUG_SET", hdg_alvo)
         _responder_comando_seguro(f"Heading {hdg_alvo:03d} set.")
     except BaseException as e:
         try:
@@ -377,7 +357,7 @@ def setar_speed(spd):
             )
             return
 
-        _enviar_evento_fcu_seguro("AP_SPD_VAR_SET", spd_num)
+        _enfileirar_evento_sim("AP_SPD_VAR_SET", spd_num)
         _responder_comando_seguro(f"Speed {spd_num} knots set.")
     except BaseException as e:
         try:
@@ -406,7 +386,7 @@ def setar_altitude_ou_fl(valor, eh_fl=True):
             altitude_pes = int(val_num)
             texto_fala = f"Altitude {altitude_pes} feet set."
 
-        _enviar_evento_fcu_seguro("AP_ALT_VAR_SET_ENGLISH", altitude_pes)
+        _enfileirar_evento_sim("AP_ALT_VAR_SET_ENGLISH", altitude_pes)
         _responder_comando_seguro(texto_fala)
     except BaseException as e:
         try:
@@ -418,7 +398,7 @@ def setar_altitude_ou_fl(valor, eh_fl=True):
 
 
 # ==========================================
-# REPRODUÇÃO DE ÁUDIO & TTS SEGURO (SAPI5 / PIPER)
+# REPRODUÇÃO DE ÁUDIO & TTS IN-PROCESS SEGURO
 # ==========================================
 def ler_wav_pcm(caminho_arquivo):
     with open(caminho_arquivo, "rb") as f:
@@ -478,32 +458,33 @@ def obter_duracao_wav(nome_arquivo):
     return 6.0
 
 
-def _falar_windows_sapi(texto_voz):
-    """Sintetiza voz nativamente pelo Windows SAPI5 sem risco de crash de DLL externa."""
+def _falar_sapi_com(texto_voz):
+    """Fala via COM SAPI.SpVoice em memória (sem subprocesso e sem console)."""
     if os.name != "nt":
         return
-    vol_sapi = max(0, min(100, int(float(config_volumes["app_volume"]) * 80)))
-    texto_escapado = texto_voz.replace("'", "''")
-    ps_cmd = (
-        "Add-Type -AssemblyName System.Speech; "
-        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-        "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'en-*' } | Select-Object -First 1; "
-        "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
-        f"$s.Volume = {vol_sapi}; "
-        "$s.Rate = 1; "
-        f"$s.Speak('{texto_escapado}');"
-    )
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    subprocess.run(
-        ["powershell", "-NoProfile", "-Command", ps_cmd],
-        capture_output=True,
-        timeout=12,
-        creationflags=creationflags,
-    )
+    try:
+        import pythoncom
+        import win32com.client
+
+        pythoncom.CoInitialize()
+        try:
+            speaker = win32com.client.Dispatch("SAPI.SpVoice")
+            speaker.Volume = max(0, min(100, int(float(config_volumes["app_volume"]) * 80)))
+            speaker.Rate = 1
+            for v in speaker.GetVoices():
+                if "en-" in v.GetDescription().lower() or "english" in v.GetDescription().lower():
+                    speaker.Voice = v
+                    break
+            speaker.Speak(texto_voz)
+        finally:
+            pythoncom.CoUninitialize()
+    except Exception:
+        # Se COM SAPI não estiver disponível no ambiente, apenas ignora sem derrubar o app
+        pass
 
 
 def falar_tts_piper_sincrono(texto):
-    """Fala via Piper (em .py) ou Windows SAPI5 nativo (no .exe), sem nunca fechar o app."""
+    """Fala via Piper (em .py) ou SAPI COM in-process (no .exe), sem nunca fechar o app."""
     try:
         with audio_lock:
             texto_voz = numero_para_fraseologia(texto)
@@ -532,11 +513,9 @@ def falar_tts_piper_sincrono(texto):
                         )
                         sd.wait()
             else:
-                _falar_windows_sapi(texto_voz)
-    except BaseException as e:
-        atualizar_gui_logs(
-            f"⚠️ TTS ignorado para evitar fechamento: {e}\n", "#ffab00"
-        )
+                _falar_sapi_com(texto_voz)
+    except BaseException:
+        pass
 
 
 def falar_tts_piper(texto):
@@ -746,7 +725,7 @@ def iniciar_checklist(nome):
 
 
 # ==========================================
-# SIMULADOR & MONITORAMENTO
+# SIMULADOR & MONITORAMENTO (THREAD ÚNICA DONA DO SIMCONNECT)
 # ==========================================
 telemetria = {
     "altitude": 0,
@@ -764,28 +743,41 @@ def monitorar_simulador():
     global sm, aq, ae
     while True:
         try:
-            with sim_lock:
-                sm = SimConnect()
-                aq = AircraftRequests(sm)
-                ae = AircraftEvents(sm)
+            sm = SimConnect()
+            aq = AircraftRequests(sm)
+            ae = AircraftEvents(sm)
+            eventos_cache = {}
             atualizar_status_sim(True)
             while True:
-                with sim_lock:
-                    telemetria["altitude"] = aq.get("PLANE_ALTITUDE") or 0
-                    telemetria["airspeed"] = aq.get("AIRSPEED_INDICATED") or 0
-                    telemetria["vertical_speed"] = aq.get("VERTICAL_SPEED") or 0
-                    telemetria["on_ground"] = bool(aq.get("SIM_ON_GROUND"))
-                    telemetria["landing_lights"] = bool(aq.get("LIGHT_LANDING"))
-                    telemetria["gear_handle"] = int(aq.get("GEAR_HANDLE_POSITION") or 0)
-                    peso_lbs = aq.get("FUEL_TOTAL_QUANTITY_WEIGHT") or 0
-                    telemetria["fuel_tons"] = round(peso_lbs * 0.000453592, 1)
+                # 1. Processa eventos enfileirados pela thread de voz na MESMA thread do SimConnect
+                while not fila_eventos_sim.empty():
+                    try:
+                        nome_evt, val_evt = fila_eventos_sim.get_nowait()
+                        if nome_evt not in eventos_cache:
+                            eventos_cache[nome_evt] = ae.find(nome_evt)
+                        evt_obj = eventos_cache.get(nome_evt)
+                        if evt_obj is not None:
+                            evt_obj(int(val_evt))
+                    except queue.Empty:
+                        break
+                    except Exception:
+                        pass
+
+                # 2. Lê telemetria
+                telemetria["altitude"] = aq.get("PLANE_ALTITUDE") or 0
+                telemetria["airspeed"] = aq.get("AIRSPEED_INDICATED") or 0
+                telemetria["vertical_speed"] = aq.get("VERTICAL_SPEED") or 0
+                telemetria["on_ground"] = bool(aq.get("SIM_ON_GROUND"))
+                telemetria["landing_lights"] = bool(aq.get("LIGHT_LANDING"))
+                telemetria["gear_handle"] = int(aq.get("GEAR_HANDLE_POSITION") or 0)
+                peso_lbs = aq.get("FUEL_TOTAL_QUANTITY_WEIGHT") or 0
+                telemetria["fuel_tons"] = round(peso_lbs * 0.000453592, 1)
                 executar_logica_automatica()
-                time.sleep(0.2)
+                time.sleep(0.15)
         except Exception:
-            with sim_lock:
-                sm = None
-                aq = None
-                ae = None
+            sm = None
+            aq = None
+            ae = None
             atualizar_status_sim(False)
             time.sleep(4)
 
@@ -845,37 +837,15 @@ def resolver_checklist_por_voz(texto_limpo):
 
 def aplicar_flaps(estagio, texto_fala, arquivo_audio):
     log_e_falar(texto_fala, arquivo_audio)
-    enviou_simconnect = False
-    if ae is not None:
+    if sm is not None and ae is not None:
         mapa_eventos = {
-            1: ("FLAPS_1", "FLAPS_INCR"),
-            2: ("FLAPS_2", "FLAPS_INCR"),
-            3: ("FLAPS_3", "FLAPS_INCR"),
-            4: ("FLAPS_DOWN", "FLAPS_INCR"),
+            1: "FLAPS_1",
+            2: "FLAPS_2",
+            3: "FLAPS_3",
+            4: "FLAPS_DOWN",
         }
-        evt_direto, evt_incr = mapa_eventos.get(estagio, ("FLAPS_INCR", "FLAPS_INCR"))
-        try:
-            with sim_lock:
-                evt = ae.find(evt_direto)
-                if evt is not None:
-                    evt(0)
-                    enviou_simconnect = True
-        except Exception:
-            pass
-
-        if not enviou_simconnect:
-            try:
-                passos = estagio if estagio in (1, 2, 3) else 4
-                with sim_lock:
-                    evt_i = ae.find(evt_incr)
-                    if evt_i is not None:
-                        for _ in range(passos):
-                            evt_i(0)
-                        enviou_simconnect = True
-            except Exception:
-                pass
-
-    if not enviou_simconnect:
+        _enfileirar_evento_sim(mapa_eventos.get(estagio, "FLAPS_INCR"), 0)
+    else:
         if estagio == 1:
             pyautogui.press("f7")
         elif estagio == 2:
