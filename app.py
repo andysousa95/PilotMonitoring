@@ -3,6 +3,7 @@ import os
 import queue
 import re
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -30,11 +31,12 @@ sm = None
 aq = None
 ae = None
 sim_lock = threading.Lock()
+IS_FROZEN = getattr(sys, "frozen", False)
 
 if "DISPLAY" not in os.environ:
     os.environ["DISPLAY"] = ":0"
 
-if getattr(sys, "frozen", False):
+if IS_FROZEN:
     exe_dir = os.path.dirname(os.path.abspath(sys.executable))
     log_file = open(
         os.path.join(exe_dir, "erro_log.txt"), "w", encoding="utf-8", buffering=1
@@ -55,7 +57,7 @@ except Exception as e:
 
 SAMPLE_RATE = 16000
 
-if getattr(sys, "frozen", False):
+if IS_FROZEN:
     meipass_path = getattr(
         sys, "_MEIPASS", os.path.dirname(os.path.abspath(sys.executable))
     )
@@ -105,18 +107,19 @@ except Exception as e:
     )
     sys.exit(1)
 
-# Bloco Piper TTS
+# Bloco Piper TTS (usado apenas fora do .exe para evitar crash nativo do espeakbridge)
 piper_voice = None
-try:
-    from piper.voice import PiperVoice
+if not IS_FROZEN:
+    try:
+        from piper.voice import PiperVoice
 
-    if os.path.exists(PIPER_DIR):
-        for f in os.listdir(PIPER_DIR):
-            if f.endswith(".onnx"):
-                piper_voice = PiperVoice.load(os.path.join(PIPER_DIR, f))
-                break
-except Exception as e:
-    print(f"Aviso: Piper TTS não carregado ({e})")
+        if os.path.exists(PIPER_DIR):
+            for f in os.listdir(PIPER_DIR):
+                if f.endswith(".onnx"):
+                    piper_voice = PiperVoice.load(os.path.join(PIPER_DIR, f))
+                    break
+    except Exception as e:
+        print(f"Aviso: Piper TTS não carregado ({e})")
 
 AVIATION_PROMPT = (
     "Airbus A320 cockpit preparation checklist, before start checklist, after"
@@ -331,15 +334,14 @@ def _enviar_evento_fcu_seguro(nome_evento, valor):
 
 
 def _responder_comando_seguro(texto):
-    """Atualiza log e fala sem deixar erro de TTS/áudio derrubar o executável."""
+    """Atualiza log e fala usando TTS seguro (SAPI5 no .exe / Piper no .py)."""
     try:
         atualizar_gui_logs(f"👨‍✈️ Copiloto: {texto}\n", "#00e5ff")
     except Exception:
         pass
 
     try:
-        if piper_voice is not None:
-            falar_tts_piper(texto)
+        falar_tts_piper(texto)
     except BaseException as e:
         try:
             atualizar_gui_logs(f"⚠️ Aviso TTS: {e}\n", "#ffab00")
@@ -416,7 +418,7 @@ def setar_altitude_ou_fl(valor, eh_fl=True):
 
 
 # ==========================================
-# REPRODUÇÃO DE ÁUDIO (THREAD-SAFE)
+# REPRODUÇÃO DE ÁUDIO & TTS SEGURO (SAPI5 / PIPER)
 # ==========================================
 def ler_wav_pcm(caminho_arquivo):
     with open(caminho_arquivo, "rb") as f:
@@ -476,39 +478,64 @@ def obter_duracao_wav(nome_arquivo):
     return 6.0
 
 
-def falar_tts_piper_sincrono(texto):
-    """Fala via Piper TTS com proteção total para nunca derrubar o app."""
-    if piper_voice is None:
+def _falar_windows_sapi(texto_voz):
+    """Sintetiza voz nativamente pelo Windows SAPI5 sem risco de crash de DLL externa."""
+    if os.name != "nt":
         return
+    vol_sapi = max(0, min(100, int(float(config_volumes["app_volume"]) * 80)))
+    texto_escapado = texto_voz.replace("'", "''")
+    ps_cmd = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'en-*' } | Select-Object -First 1; "
+        "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
+        f"$s.Volume = {vol_sapi}; "
+        "$s.Rate = 1; "
+        f"$s.Speak('{texto_escapado}');"
+    )
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    subprocess.run(
+        ["powershell", "-NoProfile", "-Command", ps_cmd],
+        capture_output=True,
+        timeout=12,
+        creationflags=creationflags,
+    )
+
+
+def falar_tts_piper_sincrono(texto):
+    """Fala via Piper (em .py) ou Windows SAPI5 nativo (no .exe), sem nunca fechar o app."""
     try:
         with audio_lock:
             texto_voz = numero_para_fraseologia(texto)
-            chunks = [
-                chunk.audio_float_array
-                for chunk in piper_voice.synthesize(texto_voz)
-            ]
-            if chunks:
-                audio_data = np.concatenate(chunks).astype(np.float32) * float(
-                    config_volumes["app_volume"]
-                )
-                out_dev = config_volumes["output_device"]
-                try:
-                    sd.play(
-                        audio_data,
-                        samplerate=piper_voice.config.sample_rate,
-                        device=out_dev,
+            if piper_voice is not None and not IS_FROZEN:
+                chunks = [
+                    chunk.audio_float_array
+                    for chunk in piper_voice.synthesize(texto_voz)
+                ]
+                if chunks:
+                    audio_data = np.concatenate(chunks).astype(np.float32) * float(
+                        config_volumes["app_volume"]
                     )
-                    sd.wait()
-                except Exception:
-                    sd.play(
-                        audio_data,
-                        samplerate=piper_voice.config.sample_rate,
-                        device=None,
-                    )
-                    sd.wait()
+                    out_dev = config_volumes["output_device"]
+                    try:
+                        sd.play(
+                            audio_data,
+                            samplerate=piper_voice.config.sample_rate,
+                            device=out_dev,
+                        )
+                        sd.wait()
+                    except Exception:
+                        sd.play(
+                            audio_data,
+                            samplerate=piper_voice.config.sample_rate,
+                            device=None,
+                        )
+                        sd.wait()
+            else:
+                _falar_windows_sapi(texto_voz)
     except BaseException as e:
         atualizar_gui_logs(
-            f"⚠️ Piper TTS ignorado para evitar fechamento: {e}\n", "#ffab00"
+            f"⚠️ TTS ignorado para evitar fechamento: {e}\n", "#ffab00"
         )
 
 
@@ -654,7 +681,7 @@ def executar_checklist_automaticamente(nome):
             restante -= passo
     else:
         atualizar_progresso_checklist(
-            f"🔊 EXECUTANDO (VOZ NEURAL): {nome.upper()}...",
+            f"🔊 EXECUTANDO (VOZ): {nome.upper()}...",
             "#00e5ff",
             0,
             total_itens,
