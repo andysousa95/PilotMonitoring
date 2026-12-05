@@ -1,4 +1,5 @@
-import faulthandler, os
+import faulthandler
+import os
 import queue
 import re
 import struct
@@ -11,12 +12,16 @@ import numpy as np
 from SimConnect import AircraftEvents, AircraftRequests, SimConnect
 import sounddevice as sd
 
+base_log_dir = (
+    os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.abspath(__file__))
+)
 _fh_file = open(
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "fault_crash.log"
-    ),
+    os.path.join(base_log_dir, "fault_crash.log"),
     "w",
     encoding="utf-8",
+    buffering=1,
 )
 faulthandler.enable(file=_fh_file, all_threads=True)
 
@@ -24,93 +29,94 @@ faulthandler.enable(file=_fh_file, all_threads=True)
 sm = None
 aq = None
 ae = None
+sim_lock = threading.Lock()
 
 if "DISPLAY" not in os.environ:
-  os.environ["DISPLAY"] = ":0"
+    os.environ["DISPLAY"] = ":0"
 
 if getattr(sys, "frozen", False):
-  exe_dir = os.path.dirname(os.path.abspath(sys.executable))
-  log_file = open(
-      os.path.join(exe_dir, "erro_log.txt"), "w", encoding="utf-8", buffering=1
-  )
-  sys.stdout = log_file
-  sys.stderr = log_file
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    log_file = open(
+        os.path.join(exe_dir, "erro_log.txt"), "w", encoding="utf-8", buffering=1
+    )
+    sys.stdout = log_file
+    sys.stderr = log_file
 
 try:
-  from faster_whisper import WhisperModel
-  import pyautogui
+    from faster_whisper import WhisperModel
+    import pyautogui
 except Exception as e:
-  root_err = tk.Tk()
-  root_err.withdraw()
-  messagebox.showerror(
-      "Erro de Dependência", f"Falha ao importar módulos:\n{e}"
-  )
-  sys.exit(1)
+    root_err = tk.Tk()
+    root_err.withdraw()
+    messagebox.showerror(
+        "Erro de Dependência", f"Falha ao importar módulos:\n{e}"
+    )
+    sys.exit(1)
 
 SAMPLE_RATE = 16000
 
 if getattr(sys, "frozen", False):
-  meipass_path = getattr(
-      sys, "_MEIPASS", os.path.dirname(os.path.abspath(sys.executable))
-  )
-  exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    meipass_path = getattr(
+        sys, "_MEIPASS", os.path.dirname(os.path.abspath(sys.executable))
+    )
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
 
-  WHISPER_DIR = (
-      os.path.join(meipass_path, "whisper-model")
-      if os.path.exists(os.path.join(meipass_path, "whisper-model"))
-      else os.path.join(exe_dir, "whisper-model")
-  )
-  AUDIO_PATH = (
-      os.path.join(meipass_path, "audio")
-      if os.path.exists(os.path.join(meipass_path, "audio"))
-      else os.path.join(exe_dir, "audio")
-  )
-  PIPER_DIR = (
-      os.path.join(meipass_path, "piper-voice")
-      if os.path.exists(os.path.join(meipass_path, "piper-voice"))
-      else os.path.join(exe_dir, "piper-voice")
-  )
+    WHISPER_DIR = (
+        os.path.join(meipass_path, "whisper-model")
+        if os.path.exists(os.path.join(meipass_path, "whisper-model"))
+        else os.path.join(exe_dir, "whisper-model")
+    )
+    AUDIO_PATH = (
+        os.path.join(meipass_path, "audio")
+        if os.path.exists(os.path.join(meipass_path, "audio"))
+        else os.path.join(exe_dir, "audio")
+    )
+    PIPER_DIR = (
+        os.path.join(meipass_path, "piper-voice")
+        if os.path.exists(os.path.join(meipass_path, "piper-voice"))
+        else os.path.join(exe_dir, "piper-voice")
+    )
 else:
-  base_path = os.path.dirname(os.path.abspath(__file__))
-  WHISPER_DIR = os.path.join(base_path, "whisper-model")
-  AUDIO_PATH = os.path.join(base_path, "audio")
-  PIPER_DIR = os.path.join(base_path, "piper-voice")
+    base_path = os.path.dirname(os.path.abspath(__file__))
+    WHISPER_DIR = os.path.join(base_path, "whisper-model")
+    AUDIO_PATH = os.path.join(base_path, "audio")
+    PIPER_DIR = os.path.join(base_path, "piper-voice")
 
 # Localiza a pasta real onde o model.bin foi extraído
 caminho_modelo_real = WHISPER_DIR
 for root_dir, _, files in os.walk(WHISPER_DIR):
-  if "model.bin" in files:
-    caminho_modelo_real = root_dir
-    break
+    if "model.bin" in files:
+        caminho_modelo_real = root_dir
+        break
 
 try:
-  whisper_model = WhisperModel(
-      caminho_modelo_real,
-      device="cpu",
-      compute_type="int8",
-      local_files_only=True,
-  )
+    whisper_model = WhisperModel(
+        caminho_modelo_real,
+        device="cpu",
+        compute_type="int8",
+        local_files_only=True,
+    )
 except Exception as e:
-  root_err = tk.Tk()
-  root_err.withdraw()
-  messagebox.showerror(
-      "Erro ao Iniciar Whisper",
-      f"Não foi possível carregar o modelo:\n{e}\n\nCaminho: {caminho_modelo_real}",
-  )
-  sys.exit(1)
+    root_err = tk.Tk()
+    root_err.withdraw()
+    messagebox.showerror(
+        "Erro ao Iniciar Whisper",
+        f"Não foi possível carregar o modelo:\n{e}\n\nCaminho: {caminho_modelo_real}",
+    )
+    sys.exit(1)
 
 # Bloco Piper TTS
 piper_voice = None
 try:
-  from piper.voice import PiperVoice
+    from piper.voice import PiperVoice
 
-  if os.path.exists(PIPER_DIR):
-    for f in os.listdir(PIPER_DIR):
-      if f.endswith(".onnx"):
-        piper_voice = PiperVoice.load(os.path.join(PIPER_DIR, f))
-        break
+    if os.path.exists(PIPER_DIR):
+        for f in os.listdir(PIPER_DIR):
+            if f.endswith(".onnx"):
+                piper_voice = PiperVoice.load(os.path.join(PIPER_DIR, f))
+                break
 except Exception as e:
-  print(f"Aviso: Piper TTS não carregado ({e})")
+    print(f"Aviso: Piper TTS não carregado ({e})")
 
 AVIATION_PROMPT = (
     "Airbus A320 cockpit preparation checklist, before start checklist, after"
@@ -259,374 +265,301 @@ CHAVES_CHECKLIST_ORDENADAS = sorted(
 # FRASEOLOGIA & COMANDOS FCU
 # ==========================================
 def numero_para_fraseologia(texto):
-  """Converte números em fraseologia aeronáutica ('Heading 278' -> 'Heading two seven eight')."""
+    """Converte números em fraseologia aeronáutica ('Heading 278' -> 'Heading two seven eight')."""
 
-  def _substituir(match):
-    num_str = match.group(0)
-    valor = int(num_str)
-    if valor >= 1000 and valor % 100 == 0:
-      milhar = valor // 1000
-      centena = (valor % 1000) // 100
-      parte_mil = " ".join(NOMES_DIGITOS[d] for d in str(milhar)) + " thousand"
-      if centena > 0:
-        return f"{parte_mil} {NOMES_DIGITOS[str(centena)]} hundred"
-      return parte_mil
-    return " ".join(NOMES_DIGITOS[d] for d in num_str)
+    def _substituir(match):
+        num_str = match.group(0)
+        valor = int(num_str)
+        if valor >= 1000 and valor % 100 == 0:
+            milhar = valor // 1000
+            centena = (valor % 1000) // 100
+            parte_mil = " ".join(NOMES_DIGITOS[d] for d in str(milhar)) + " thousand"
+            if centena > 0:
+                return f"{parte_mil} {NOMES_DIGITOS[str(centena)]} hundred"
+            return parte_mil
+        return " ".join(NOMES_DIGITOS[d] for d in num_str)
 
-  return re.sub(r"\b\d+\b", _substituir, texto)
+    return re.sub(r"\b\d+\b", _substituir, texto)
 
 
 def extrair_numero_fcu(texto):
-  """Extrai números falados ('278', 'two seven eight', '7500', 'seven thousand five hundred')."""
-  limpo = re.sub(r"[^\w\s]", "", texto.lower())
+    """Extrai números falados ('278', 'two seven eight', '7500', 'seven thousand five hundred')."""
+    limpo = re.sub(r"[^\w\s]", "", texto.lower())
 
-  # Caso 1: Dígitos diretos ("278", "7500", "320", "250")
-  junto = re.sub(r"(?<=\d)\s+(?=\d)", "", limpo)
-  match = re.search(r"\d+", junto)
-  if match:
-    return int(match.group())
+    # Caso 1: Dígitos diretos ("278", "7500", "320", "250")
+    junto = re.sub(r"(?<=\d)\s+(?=\d)", "", limpo)
+    match = re.search(r"\d+", junto)
+    if match:
+        return int(match.group())
 
-  palavras = limpo.split()
+    palavras = limpo.split()
 
-  # Caso 2: Milhar + centena por extenso ("seven thousand five hundred" -> 7500)
-  if "thousand" in palavras:
-    idx = palavras.index("thousand")
-    milhar = DIGITOS.get(palavras[idx - 1], 0) if idx > 0 else 0
-    centena = 0
-    if idx + 1 < len(palavras) and palavras[idx + 1] in DIGITOS:
-      centena = DIGITOS[palavras[idx + 1]] * 100
-      if idx + 2 < len(palavras) and palavras[idx + 2] == "hundred":
-        pass
-    if milhar > 0:
-      return (milhar * 1000) + centena
+    # Caso 2: Milhar + centena por extenso ("seven thousand five hundred" -> 7500)
+    if "thousand" in palavras:
+        idx = palavras.index("thousand")
+        milhar = DIGITOS.get(palavras[idx - 1], 0) if idx > 0 else 0
+        centena = 0
+        if idx + 1 < len(palavras) and palavras[idx + 1] in DIGITOS:
+            centena = DIGITOS[palavras[idx + 1]] * 100
+        if milhar > 0:
+            return (milhar * 1000) + centena
 
-  # Caso 3: Dígito a dígito por extenso ("two seven eight" -> 278)
-  sequencia = "".join(str(DIGITOS[p]) for p in palavras if p in DIGITOS)
-  return int(sequencia) if sequencia else None
+    # Caso 3: Dígito a dígito por extenso ("two seven eight" -> 278)
+    sequencia = "".join(str(DIGITOS[p]) for p in palavras if p in DIGITOS)
+    return int(sequencia) if sequencia else None
 
-def _disparar_evento_seguro(nome_evento, valor=0):
-  if ae is None:
-    return False
-  try:
-    evt = ae.find(nome_evento)
-    if evt is not None:
-      evt(int(valor))
-      return True
-  except Exception:
-    pass
-  return False
-
-
-def _ler_var_segura(nomes_var):
-  if aq is None:
-    return None
-  for nome in nomes_var:
-    try:
-      val = aq.get(nome)
-      if val is not None:
-        return float(val)
-    except Exception:
-      continue
-  return None
-
-def _enviar_evento_msfs(nome_evento, valor=0):
-  if ae is None:
-    return False
-  try:
-    evento = ae.find(nome_evento)
-    if evento is None:
-      return False
-    evento(int(valor))
-    return True
-  except Exception as e:
-    atualizar_gui_logs(f"⚠️ Evento {nome_evento} falhou: {e}\n", "#ffab00")
-    return False
-
-_fila_comandos_fcu = queue.Queue()
 
 def _enviar_evento_fcu_seguro(nome_evento, valor):
-  #Dispara evento do SimConnect sem derrubar o app se falhar ou não estar conectado.#
-  if sm is None or ae is None:
-    return False
-  try:
-    evento = ae.find(nome_evento)
-    if evento is None:
-      return False
-    evento(int(valor))
-    return True
-  except BaseException as e:
+    """Dispara evento do SimConnect com lock para evitar concorrência entre threads."""
+    if sm is None or ae is None:
+        return False
     try:
-      atualizar_gui_logs(
-          f"⚠️ Falha no evento {nome_evento} ({valor}): {e}\n", "#ffab00"
-      )
-    except Exception:
-      pass
-    return False
+        with sim_lock:
+            evento = ae.find(nome_evento)
+            if evento is None:
+                return False
+            evento(int(valor))
+        return True
+    except BaseException as e:
+        try:
+            atualizar_gui_logs(
+                f"⚠️ Falha no evento {nome_evento} ({valor}): {e}\n", "#ffab00"
+            )
+        except Exception:
+            pass
+        return False
+
 
 def _responder_comando_seguro(texto):
-  """Atualiza log e fala sem deixar erro de TTS/áudio derrubar o executável."""
-  try:
-    atualizar_gui_logs(f"👨‍✈️ Copiloto: {texto}\n", "#00e5ff")
-  except Exception:
-    pass
-
-  try:
-    if piper_voice is not None:
-      falar_tts_piper(texto)
-  except BaseException as e:
+    """Atualiza log e fala sem deixar erro de TTS/áudio derrubar o executável."""
     try:
-      atualizar_gui_logs(f"⚠️ Aviso TTS: {e}\n", "#ffab00")
+        atualizar_gui_logs(f"👨‍✈️ Copiloto: {texto}\n", "#00e5ff")
     except Exception:
-      pass
+        pass
 
-def _executar_fcu_no_simconnect(tipo, valor):
-  if sm is None or ae is None:
-    atualizar_gui_logs(
-        f"⚠️ MSFS não conectado ({tipo}={valor}).\n", "#ffab00"
-    )
-    return
+    try:
+        if piper_voice is not None:
+            falar_tts_piper(texto)
+    except BaseException as e:
+        try:
+            atualizar_gui_logs(f"⚠️ Aviso TTS: {e}\n", "#ffab00")
+        except Exception:
+            pass
 
-  mapa_eventos = {
-      "HDG": "HEADING_BUG_SET",
-      "ALT": "AP_ALT_VAR_SET_ENGLISH",
-      "SPD": "AP_SPD_VAR_SET",
-  }
-  nome_evt = mapa_eventos.get(tipo)
-  if not nome_evt:
-    return
-
-  try:
-    evt = ae.find(nome_evt)
-    if evt is not None:
-      evt(int(valor))
-      atualizar_gui_logs(
-          f"✈️ SimConnect enviou {nome_evt} = {int(valor)}\n", "#00e5ff"
-      )
-    else:
-      atualizar_gui_logs(
-          f"⚠️ Evento {nome_evt} não encontrado no SimConnect.\n", "#ffab00"
-      )
-  except Exception as e:
-    atualizar_gui_logs(f"❌ Falha em {nome_evt}: {e}\n", "#ff5252")
-
-
-def _falar_com_seguranca(texto, arquivo_audio=None):
-  atualizar_gui_logs(f"👨‍✈️ Copiloto: {texto}\n", "#00e5ff")
-  try:
-    if arquivo_audio and os.path.exists(
-        os.path.join(AUDIO_PATH, f"{arquivo_audio}.wav")
-    ):
-      tocar_audio(arquivo_audio)
-    elif piper_voice is not None:
-      falar_tts_piper(texto)
-  except Exception as e:
-    atualizar_gui_logs(f"⚠️ Falha de áudio/TTS: {e}\n", "#ffab00")
 
 def setar_heading(hdg):
-  try:
-    hdg_num = int(hdg)
-    if not (0 <= hdg_num <= 360):
-      atualizar_gui_logs(
-          f"⚠️ Heading fora do intervalo (000-360): {hdg}\n", "#ff5252"
-      )
-      return
-
-    hdg_alvo = 360 if hdg_num == 0 else hdg_num
-    _enviar_evento_fcu_seguro("HEADING_BUG_SET", hdg_alvo)
-    _responder_comando_seguro(f"Heading {hdg_alvo:03d} set.")
-  except BaseException as e:
     try:
-      atualizar_gui_logs(f"❌ Erro em setar_heading: {e}\n", "#ff5252")
-    except Exception:
-      pass
+        hdg_num = int(hdg)
+        if not (0 <= hdg_num <= 360):
+            atualizar_gui_logs(
+                f"⚠️ Heading fora do intervalo (000-360): {hdg}\n", "#ff5252"
+            )
+            return
+
+        hdg_alvo = 360 if hdg_num == 0 else hdg_num
+        _enviar_evento_fcu_seguro("HEADING_BUG_SET", hdg_alvo)
+        _responder_comando_seguro(f"Heading {hdg_alvo:03d} set.")
+    except BaseException as e:
+        try:
+            atualizar_gui_logs(f"❌ Erro em setar_heading: {e}\n", "#ff5252")
+        except Exception:
+            pass
+
 
 def setar_speed(spd):
-  try:
-    spd_num = int(spd)
-    if not (100 <= spd_num <= 399):
-      atualizar_gui_logs(
-          f"⚠️ Speed fora do intervalo (100-399): {spd}\n", "#ff5252"
-      )
-      return
-
-    _enviar_evento_fcu_seguro("AP_SPD_VAR_SET", spd_num)
-    _responder_comando_seguro(f"Speed {spd_num} knots set.")
-  except BaseException as e:
     try:
-      atualizar_gui_logs(f"❌ Erro em setar_speed: {e}\n", "#ff5252")
-    except Exception:
-      pass
+        spd_num = int(spd)
+        if not (100 <= spd_num <= 399):
+            atualizar_gui_logs(
+                f"⚠️ Speed fora do intervalo (100-399): {spd}\n", "#ff5252"
+            )
+            return
+
+        _enviar_evento_fcu_seguro("AP_SPD_VAR_SET", spd_num)
+        _responder_comando_seguro(f"Speed {spd_num} knots set.")
+    except BaseException as e:
+        try:
+            atualizar_gui_logs(f"❌ Erro em setar_speed: {e}\n", "#ff5252")
+        except Exception:
+            pass
+
 
 def setar_altitude_ou_fl(valor, eh_fl=True):
-  try:
-    val_num = int(valor)
-    if eh_fl:
-      if not (1 <= val_num <= 450):
-        atualizar_gui_logs(f"⚠️ FL fora do intervalo (1-450): {valor}\n", "#ff5252")
-        return
-      altitude_pes = int(val_num * 100)
-      texto_fala = f"Flight level {val_num:03d} set."
-    else:
-      if not (100 <= val_num <= 45000):
-        atualizar_gui_logs(
-            f"⚠️ Altitude fora do intervalo (100-45000): {valor}\n", "#ff5252"
-        )
-        return
-      altitude_pes = int(val_num)
-      texto_fala = f"Altitude {altitude_pes} feet set."
-
-    _enviar_evento_fcu_seguro("AP_ALT_VAR_SET_ENGLISH", altitude_pes)
-    _responder_comando_seguro(texto_fala)
-  except BaseException as e:
     try:
-      atualizar_gui_logs(f"❌ Erro em setar_altitude_ou_fl: {e}\n", "#ff5252")
-    except Exception:
-      pass
+        val_num = int(valor)
+        if eh_fl:
+            if not (1 <= val_num <= 450):
+                atualizar_gui_logs(
+                    f"⚠️ FL fora do intervalo (1-450): {valor}\n", "#ff5252"
+                )
+                return
+            altitude_pes = int(val_num * 100)
+            texto_fala = f"Flight level {val_num:03d} set."
+        else:
+            if not (100 <= val_num <= 45000):
+                atualizar_gui_logs(
+                    f"⚠️ Altitude fora do intervalo (100-45000): {valor}\n", "#ff5252"
+                )
+                return
+            altitude_pes = int(val_num)
+            texto_fala = f"Altitude {altitude_pes} feet set."
+
+        _enviar_evento_fcu_seguro("AP_ALT_VAR_SET_ENGLISH", altitude_pes)
+        _responder_comando_seguro(texto_fala)
+    except BaseException as e:
+        try:
+            atualizar_gui_logs(
+                f"❌ Erro em setar_altitude_ou_fl: {e}\n", "#ff5252"
+            )
+        except Exception:
+            pass
+
 
 # ==========================================
 # REPRODUÇÃO DE ÁUDIO (THREAD-SAFE)
 # ==========================================
 def ler_wav_pcm(caminho_arquivo):
-  with open(caminho_arquivo, "rb") as f:
-    data = f.read()
+    with open(caminho_arquivo, "rb") as f:
+        data = f.read()
 
-  pos = 12
-  channels = 1
-  sample_rate = 44100
-  bits_per_sample = 16
-  audio_format = 1
+    pos = 12
+    channels = 1
+    sample_rate = 44100
+    bits_per_sample = 16
+    audio_format = 1
 
-  while pos < len(data) - 8:
-    chunk_id = data[pos : pos + 4]
-    chunk_size = struct.unpack("<I", data[pos + 4 : pos + 8])[0]
-    chunk_data = data[pos + 8 : pos + 8 + chunk_size]
+    while pos < len(data) - 8:
+        chunk_id = data[pos : pos + 4]
+        chunk_size = struct.unpack("<I", data[pos + 4 : pos + 8])[0]
+        chunk_data = data[pos + 8 : pos + 8 + chunk_size]
 
-    if chunk_id == b"fmt ":
-      audio_format, channels, sample_rate, _, _, bits_per_sample = (
-          struct.unpack("<HHIIHH", chunk_data[:16])
-      )
-    elif chunk_id == b"data":
-      if audio_format == 3 and bits_per_sample == 32:
-        samples = np.frombuffer(chunk_data, dtype=np.float32)
-      elif bits_per_sample == 16:
-        samples = (
-            np.frombuffer(chunk_data, dtype=np.int16).astype(np.float32) / 32768.0
-        )
-      elif bits_per_sample == 32:
-        samples = (
-            np.frombuffer(chunk_data, dtype=np.int32).astype(np.float32)
-            / 2147483648.0
-        )
-      else:
-        samples = (
-            np.frombuffer(chunk_data, dtype=np.int16).astype(np.float32) / 32768.0
-        )
+        if chunk_id == b"fmt ":
+            audio_format, channels, sample_rate, _, _, bits_per_sample = (
+                struct.unpack("<HHIIHH", chunk_data[:16])
+            )
+        elif chunk_id == b"data":
+            if audio_format == 3 and bits_per_sample == 32:
+                samples = np.frombuffer(chunk_data, dtype=np.float32)
+            elif bits_per_sample == 16:
+                samples = (
+                    np.frombuffer(chunk_data, dtype=np.int16).astype(np.float32) / 32768.0
+                )
+            elif bits_per_sample == 32:
+                samples = (
+                    np.frombuffer(chunk_data, dtype=np.int32).astype(np.float32)
+                    / 2147483648.0
+                )
+            else:
+                samples = (
+                    np.frombuffer(chunk_data, dtype=np.int16).astype(np.float32) / 32768.0
+                )
 
-      if channels > 1:
-        samples = samples.reshape(-1, channels)
+            if channels > 1:
+                samples = samples.reshape(-1, channels)
 
-      duracao = len(samples) / float(sample_rate)
-      return samples, sample_rate, duracao
+            duracao = len(samples) / float(sample_rate)
+            return samples, sample_rate, duracao
 
-    pos += 8 + chunk_size + (chunk_size % 2)
+        pos += 8 + chunk_size + (chunk_size % 2)
 
-  return None, 44100, 6.0
+    return None, 44100, 6.0
 
 
 def obter_duracao_wav(nome_arquivo):
-  caminho = os.path.join(AUDIO_PATH, f"{nome_arquivo}.wav")
-  if os.path.exists(caminho):
-    try:
-      _, _, duracao = ler_wav_pcm(caminho)
-      return duracao
-    except Exception:
-      pass
-  return 6.0
+    caminho = os.path.join(AUDIO_PATH, f"{nome_arquivo}.wav")
+    if os.path.exists(caminho):
+        try:
+            _, _, duracao = ler_wav_pcm(caminho)
+            return duracao
+        except Exception:
+            pass
+    return 6.0
 
 
 def falar_tts_piper_sincrono(texto):
-  """Fala via Piper TTS com proteção total para nunca derrubar o app."""
-  if piper_voice is None:
-    return
-  try:
-    with audio_lock:
-      texto_voz = numero_para_fraseologia(texto)
-      chunks = [
-          chunk.audio_float_array
-          for chunk in piper_voice.synthesize(texto_voz)
-      ]
-      if chunks:
-        audio_data = np.concatenate(chunks).astype(np.float32) * float(
-            config_volumes["app_volume"]
+    """Fala via Piper TTS com proteção total para nunca derrubar o app."""
+    if piper_voice is None:
+        return
+    try:
+        with audio_lock:
+            texto_voz = numero_para_fraseologia(texto)
+            chunks = [
+                chunk.audio_float_array
+                for chunk in piper_voice.synthesize(texto_voz)
+            ]
+            if chunks:
+                audio_data = np.concatenate(chunks).astype(np.float32) * float(
+                    config_volumes["app_volume"]
+                )
+                out_dev = config_volumes["output_device"]
+                try:
+                    sd.play(
+                        audio_data,
+                        samplerate=piper_voice.config.sample_rate,
+                        device=out_dev,
+                    )
+                    sd.wait()
+                except Exception:
+                    sd.play(
+                        audio_data,
+                        samplerate=piper_voice.config.sample_rate,
+                        device=None,
+                    )
+                    sd.wait()
+    except BaseException as e:
+        atualizar_gui_logs(
+            f"⚠️ Piper TTS ignorado para evitar fechamento: {e}\n", "#ffab00"
         )
-        out_dev = config_volumes["output_device"]
-        try:
-          sd.play(
-              audio_data,
-              samplerate=piper_voice.config.sample_rate,
-              device=out_dev,
-          )
-          sd.wait()
-        except Exception:
-          sd.play(
-              audio_data,
-              samplerate=piper_voice.config.sample_rate,
-              device=None,
-          )
-          sd.wait()
-  except BaseException as e:
-    atualizar_gui_logs(
-        f"⚠️ Piper TTS ignorado para evitar fechamento: {e}\n", "#ffab00"
-    )
+
 
 def falar_tts_piper(texto):
-  threading.Thread(
-      target=falar_tts_piper_sincrono, args=(texto,), daemon=True
-  ).start()
+    threading.Thread(
+        target=falar_tts_piper_sincrono, args=(texto,), daemon=True
+    ).start()
 
 
 def tocar_audio_sincrono(nome_arquivo):
-  """Toca um .wav aguardando terminar."""
-  caminho_arquivo = os.path.join(AUDIO_PATH, f"{nome_arquivo}.wav")
-  if not os.path.exists(caminho_arquivo):
-    atualizar_gui_logs(
-        f"⚠️ Áudio não encontrado: {nome_arquivo}.wav\n", "#ffab00"
-    )
-    return False
-  with audio_lock:
-    try:
-      samples, sr, _ = ler_wav_pcm(caminho_arquivo)
-      if samples is not None:
-        audio_ajustado = samples.astype(np.float32) * float(
-            config_volumes["app_volume"]
+    """Toca um .wav aguardando terminar."""
+    caminho_arquivo = os.path.join(AUDIO_PATH, f"{nome_arquivo}.wav")
+    if not os.path.exists(caminho_arquivo):
+        atualizar_gui_logs(
+            f"⚠️ Áudio não encontrado: {nome_arquivo}.wav\n", "#ffab00"
         )
-        out_dev = config_volumes["output_device"]
+        return False
+    with audio_lock:
         try:
-          sd.play(audio_ajustado, samplerate=sr, device=out_dev)
-          sd.wait()
-        except Exception:
-          sd.play(audio_ajustado, samplerate=sr, device=None)
-          sd.wait()
-        return True
-    except Exception as e:
-      atualizar_gui_logs(f"⚠️ Erro ao reproduzir áudio: {e}\n", "#ff5252")
-  return False
+            samples, sr, _ = ler_wav_pcm(caminho_arquivo)
+            if samples is not None:
+                audio_ajustado = samples.astype(np.float32) * float(
+                    config_volumes["app_volume"]
+                )
+                out_dev = config_volumes["output_device"]
+                try:
+                    sd.play(audio_ajustado, samplerate=sr, device=out_dev)
+                    sd.wait()
+                except Exception:
+                    sd.play(audio_ajustado, samplerate=sr, device=None)
+                    sd.wait()
+                return True
+        except Exception as e:
+            atualizar_gui_logs(f"⚠️ Erro ao reproduzir áudio: {e}\n", "#ff5252")
+    return False
 
 
 def tocar_audio(nome_arquivo):
-  threading.Thread(
-      target=tocar_audio_sincrono, args=(nome_arquivo,), daemon=True
-  ).start()
+    threading.Thread(
+        target=tocar_audio_sincrono, args=(nome_arquivo,), daemon=True
+    ).start()
 
 
 def log_e_falar(texto_log, arquivo_audio=None):
-  atualizar_gui_logs(f"👨‍✈️ Copiloto: {texto_log}\n", "#00e5ff")
-  if arquivo_audio and os.path.exists(
-      os.path.join(AUDIO_PATH, f"{arquivo_audio}.wav")
-  ):
-    tocar_audio(arquivo_audio)
-  else:
-    falar_tts_piper(texto_log)
+    atualizar_gui_logs(f"👨‍✈️ Copiloto: {texto_log}\n", "#00e5ff")
+    if arquivo_audio and os.path.exists(
+        os.path.join(AUDIO_PATH, f"{arquivo_audio}.wav")
+    ):
+        tocar_audio(arquivo_audio)
+    else:
+        falar_tts_piper(texto_log)
 
 
 # ==========================================
@@ -635,156 +568,154 @@ def log_e_falar(texto_log, arquivo_audio=None):
 def atualizar_progresso_checklist(
     texto_status, cor_status, valor_barra, maximo_barra=None
 ):
-  def _ui():
-    if maximo_barra is not None:
-      progress_bar["maximum"] = maximo_barra
-    lbl_progresso_status.config(text=texto_status, fg=cor_status)
-    progress_bar["value"] = valor_barra
-    root.update_idletasks()
+    def _ui():
+        if maximo_barra is not None:
+            progress_bar["maximum"] = maximo_barra
+        lbl_progresso_status.config(text=texto_status, fg=cor_status)
+        progress_bar["value"] = valor_barra
+        root.update_idletasks()
 
-  root.after(0, _ui)
+    root.after(0, _ui)
 
 
 def parar_checklist():
-  global estado_checklist
-  if estado_checklist["ativa"]:
-    estado_checklist["ativa"] = False
-    estado_checklist["checklist_nome"] = None
-    sd.stop()
-    atualizar_progresso_checklist(
-        "⏹️ CHECKLIST INTERROMPIDA PELO COMANDANTE.", "#ffab00", 0
-    )
-    atualizar_gui_logs("⏹️ Checklist cancelada.\n", "#ffab00")
+    global estado_checklist
+    if estado_checklist["ativa"]:
+        estado_checklist["ativa"] = False
+        estado_checklist["checklist_nome"] = None
+        sd.stop()
+        atualizar_progresso_checklist(
+            "⏹️ CHECKLIST INTERROMPIDA PELO COMANDANTE.", "#ffab00", 0
+        )
+        atualizar_gui_logs("⏹️ Checklist cancelada.\n", "#ffab00")
 
 
 def executar_checklist_automaticamente(nome):
-  global estado_checklist
-  itens = CHECKLISTS[nome]
-  total_itens = len(itens)
-
-  atualizar_progresso_checklist(
-      f"🔊 INICIANDO: {nome.upper()}...", "#00e5ff", 0, total_itens
-  )
-
-  nome_arquivo_audio = f"{nome.capitalize()} checklist"
-  caminho_wav = os.path.join(AUDIO_PATH, f"{nome_arquivo_audio}.wav")
-  tem_wav = os.path.exists(caminho_wav)
-
-  if tem_wav:
-    duracao_total = obter_duracao_wav(nome_arquivo_audio)
-    delay_titulo = min(2.2, duracao_total * 0.20)
-    tempo_final = min(1.5, duracao_total * 0.12)
-    tempo_util = max(1.0, duracao_total - delay_titulo - tempo_final)
-    intervalo_item = tempo_util / total_itens
+    global estado_checklist
+    itens = CHECKLISTS[nome]
+    total_itens = len(itens)
 
     atualizar_progresso_checklist(
-        f"🔊 EXECUTANDO: {nome.upper()} ({duracao_total:.1f}s)...",
-        "#00e5ff",
-        0,
-        total_itens,
+        f"🔊 INICIANDO: {nome.upper()}...", "#00e5ff", 0, total_itens
     )
-    inicio_audio = time.monotonic()
-    tocar_audio(nome_arquivo_audio)
 
-    for i, (item, resposta) in enumerate(itens, start=1):
-      if not estado_checklist["ativa"]:
-        break
-      momento_alvo = delay_titulo + ((i - 1) * intervalo_item)
-      espera = momento_alvo - (time.monotonic() - inicio_audio)
-      while espera > 0 and estado_checklist["ativa"]:
-        passo = min(0.1, espera)
-        time.sleep(passo)
-        espera -= passo
-      if not estado_checklist["ativa"]:
-        break
+    nome_arquivo_audio = f"{nome.capitalize()} checklist"
+    caminho_wav = os.path.join(AUDIO_PATH, f"{nome_arquivo_audio}.wav")
+    tem_wav = os.path.exists(caminho_wav)
 
-      resposta_final = (
-          f"{telemetria['fuel_tons']} TONS"
-          if item.upper() == "FUEL QUANTITY"
-          and telemetria.get("fuel_tons", 0) > 0
-          else resposta
-      )
-      atualizar_progresso_checklist(
-          f"[{i}/{total_itens}] {nome.upper()} ➔ {item} [{resposta_final}]",
-          "#00e676",
-          i,
-          total_itens,
-      )
-      atualizar_gui_logs(
-          f"   ☑ {item.ljust(24, '.')} {resposta_final}\n", "#a8dadc"
-      )
+    if tem_wav:
+        duracao_total = obter_duracao_wav(nome_arquivo_audio)
+        delay_titulo = min(2.2, duracao_total * 0.20)
+        tempo_final = min(1.5, duracao_total * 0.12)
+        tempo_util = max(1.0, duracao_total - delay_titulo - tempo_final)
+        intervalo_item = tempo_util / total_itens
 
-    # Garante que só conclui após o áudio terminar de tocar
-    restante = duracao_total - (time.monotonic() - inicio_audio)
-    while restante > 0 and estado_checklist["ativa"]:
-      passo = min(0.1, restante)
-      time.sleep(passo)
-      restante -= passo
-  else:
-    # Fallback neural: marca o checkbox logo após falar cada item
-    atualizar_progresso_checklist(
-        f"🔊 EXECUTANDO (VOZ NEURAL): {nome.upper()}...",
-        "#00e5ff",
-        0,
-        total_itens,
-    )
-    falar_tts_piper_sincrono(f"{nome} checklist.")
-    for i, (item, resposta) in enumerate(itens, start=1):
-      if not estado_checklist["ativa"]:
-        break
-      resposta_final = (
-          f"{telemetria['fuel_tons']} TONS"
-          if item.upper() == "FUEL QUANTITY"
-          and telemetria.get("fuel_tons", 0) > 0
-          else resposta
-      )
-      falar_tts_piper_sincrono(
-          f"{item.lower()}, {resposta_final.lower().replace('_', '')}."
-      )
-      if not estado_checklist["ativa"]:
-        break
-      atualizar_progresso_checklist(
-          f"[{i}/{total_itens}] {nome.upper()} ➔ {item} [{resposta_final}]",
-          "#00e676",
-          i,
-          total_itens,
-      )
-      atualizar_gui_logs(
-          f"   ☑ {item.ljust(24, '.')} {resposta_final}\n", "#a8dadc"
-      )
+        atualizar_progresso_checklist(
+            f"🔊 EXECUTANDO: {nome.upper()} ({duracao_total:.1f}s)...",
+            "#00e5ff",
+            0,
+            total_itens,
+        )
+        inicio_audio = time.monotonic()
+        tocar_audio(nome_arquivo_audio)
 
-  if estado_checklist["ativa"]:
-    atualizar_progresso_checklist(
-        f"✅ {nome.upper()} CHECKLIST COMPLETED",
-        "#00e676",
-        total_itens,
-        total_itens,
-    )
-    atualizar_gui_logs(
-        f"✔️ {nome.capitalize()} checklist concluída.\n", "#00e676"
-    )
-    if not tem_wav:
-      falar_tts_piper_sincrono(f"{nome} checklist completed.")
-    estado_checklist["ativa"] = False
-    estado_checklist["checklist_nome"] = None
+        for i, (item, resposta) in enumerate(itens, start=1):
+            if not estado_checklist["ativa"]:
+                break
+            momento_alvo = delay_titulo + ((i - 1) * intervalo_item)
+            espera = momento_alvo - (time.monotonic() - inicio_audio)
+            while espera > 0 and estado_checklist["ativa"]:
+                passo = min(0.1, espera)
+                time.sleep(passo)
+                espera -= passo
+            if not estado_checklist["ativa"]:
+                break
+
+            resposta_final = (
+                f"{telemetria['fuel_tons']} TONS"
+                if item.upper() == "FUEL QUANTITY"
+                and telemetria.get("fuel_tons", 0) > 0
+                else resposta
+            )
+            atualizar_progresso_checklist(
+                f"[{i}/{total_itens}] {nome.upper()} ➔ {item} [{resposta_final}]",
+                "#00e676",
+                i,
+                total_itens,
+            )
+            atualizar_gui_logs(
+                f"   ☑ {item.ljust(24, '.')} {resposta_final}\n", "#a8dadc"
+            )
+
+        restante = duracao_total - (time.monotonic() - inicio_audio)
+        while restante > 0 and estado_checklist["ativa"]:
+            passo = min(0.1, restante)
+            time.sleep(passo)
+            restante -= passo
+    else:
+        atualizar_progresso_checklist(
+            f"🔊 EXECUTANDO (VOZ NEURAL): {nome.upper()}...",
+            "#00e5ff",
+            0,
+            total_itens,
+        )
+        falar_tts_piper_sincrono(f"{nome} checklist.")
+        for i, (item, resposta) in enumerate(itens, start=1):
+            if not estado_checklist["ativa"]:
+                break
+            resposta_final = (
+                f"{telemetria['fuel_tons']} TONS"
+                if item.upper() == "FUEL QUANTITY"
+                and telemetria.get("fuel_tons", 0) > 0
+                else resposta
+            )
+            falar_tts_piper_sincrono(
+                f"{item.lower()}, {resposta_final.lower().replace('_', '')}."
+            )
+            if not estado_checklist["ativa"]:
+                break
+            atualizar_progresso_checklist(
+                f"[{i}/{total_itens}] {nome.upper()} ➔ {item} [{resposta_final}]",
+                "#00e676",
+                i,
+                total_itens,
+            )
+            atualizar_gui_logs(
+                f"   ☑ {item.ljust(24, '.')} {resposta_final}\n", "#a8dadc"
+            )
+
+    if estado_checklist["ativa"]:
+        atualizar_progresso_checklist(
+            f"✅ {nome.upper()} CHECKLIST COMPLETED",
+            "#00e676",
+            total_itens,
+            total_itens,
+        )
+        atualizar_gui_logs(
+            f"✔️ {nome.capitalize()} checklist concluída.\n", "#00e676"
+        )
+        if not tem_wav:
+            falar_tts_piper_sincrono(f"{nome} checklist completed.")
+        estado_checklist["ativa"] = False
+        estado_checklist["checklist_nome"] = None
 
 
 def iniciar_checklist(nome):
-  global estado_checklist
-  if nome not in CHECKLISTS:
-    log_e_falar(f"Checklist {nome} not found.")
-    return
+    global estado_checklist
+    if nome not in CHECKLISTS:
+        log_e_falar(f"Checklist {nome} not found.")
+        return
 
-  if estado_checklist["ativa"]:
-    return
+    if estado_checklist["ativa"]:
+        return
 
-  estado_checklist["ativa"] = True
-  estado_checklist["checklist_nome"] = nome
+    estado_checklist["ativa"] = True
+    estado_checklist["checklist_nome"] = nome
 
-  atualizar_gui_logs(f"👨‍✈️ Copiloto: Running {nome} checklist.\n", "#00e5ff")
-  threading.Thread(
-      target=executar_checklist_automaticamente, args=(nome,), daemon=True
-  ).start()
+    atualizar_gui_logs(f"👨‍✈️ Copiloto: Running {nome} checklist.\n", "#00e5ff")
+    threading.Thread(
+        target=executar_checklist_automaticamente, args=(nome,), daemon=True
+    ).start()
 
 
 # ==========================================
@@ -803,324 +734,334 @@ telemetria = {
 
 
 def monitorar_simulador():
-  global sm, aq, ae
-  while True:
-    try:
-      sm = SimConnect()
-      aq = AircraftRequests(sm)
-      ae = AircraftEvents(sm)
-      atualizar_status_sim(True)
-      while True:
-        telemetria["altitude"] = aq.get("PLANE_ALTITUDE") or 0
-        telemetria["airspeed"] = aq.get("AIRSPEED_INDICATED") or 0
-        telemetria["vertical_speed"] = aq.get("VERTICAL_SPEED") or 0
-        telemetria["on_ground"] = bool(aq.get("SIM_ON_GROUND"))
-        telemetria["landing_lights"] = bool(aq.get("LIGHT_LANDING"))
-        telemetria["gear_handle"] = int(aq.get("GEAR_HANDLE_POSITION") or 0)
-        peso_lbs = aq.get("FUEL_TOTAL_QUANTITY_WEIGHT") or 0
-        telemetria["fuel_tons"] = round(peso_lbs * 0.000453592, 1)
-        executar_logica_automatica()
-        time.sleep(0.2)
-    except Exception:
-      atualizar_status_sim(False)
-      time.sleep(4)
+    global sm, aq, ae
+    while True:
+        try:
+            with sim_lock:
+                sm = SimConnect()
+                aq = AircraftRequests(sm)
+                ae = AircraftEvents(sm)
+            atualizar_status_sim(True)
+            while True:
+                with sim_lock:
+                    telemetria["altitude"] = aq.get("PLANE_ALTITUDE") or 0
+                    telemetria["airspeed"] = aq.get("AIRSPEED_INDICATED") or 0
+                    telemetria["vertical_speed"] = aq.get("VERTICAL_SPEED") or 0
+                    telemetria["on_ground"] = bool(aq.get("SIM_ON_GROUND"))
+                    telemetria["landing_lights"] = bool(aq.get("LIGHT_LANDING"))
+                    telemetria["gear_handle"] = int(aq.get("GEAR_HANDLE_POSITION") or 0)
+                    peso_lbs = aq.get("FUEL_TOTAL_QUANTITY_WEIGHT") or 0
+                    telemetria["fuel_tons"] = round(peso_lbs * 0.000453592, 1)
+                executar_logica_automatica()
+                time.sleep(0.2)
+        except Exception:
+            with sim_lock:
+                sm = None
+                aq = None
+                ae = None
+            atualizar_status_sim(False)
+            time.sleep(4)
 
 
 def executar_logica_automatica():
-  global estado_voo
-  as_nos = telemetria["airspeed"] * 0.592484
-  on_ground = telemetria["on_ground"]
-  landing_lights = telemetria["landing_lights"]
-  gear_atual = telemetria["gear_handle"]
-  gear_ant = telemetria["gear_anterior"]
+    global estado_voo
+    as_nos = telemetria["airspeed"] * 0.592484
+    on_ground = telemetria["on_ground"]
+    landing_lights = telemetria["landing_lights"]
+    gear_atual = telemetria["gear_handle"]
+    gear_ant = telemetria["gear_anterior"]
 
-  if not on_ground:
-    estado_voo["thrust_set_disparado"] = False
-    estado_voo["anunciou_100knots"] = False
-    estado_voo["tripulacao_dec_disparada"] = False
-  else:
-    estado_voo["tripulacao_pouso_disparada"] = False
+    if not on_ground:
+        estado_voo["thrust_set_disparado"] = False
+        estado_voo["anunciou_100knots"] = False
+        estado_voo["tripulacao_dec_disparada"] = False
+    else:
+        estado_voo["tripulacao_pouso_disparada"] = False
 
-  if on_ground and landing_lights and not estado_voo["tripulacao_dec_disparada"]:
-    log_e_falar("Cabin crew, takeoff.", "Tripulação decolagem")
-    pyautogui.hotkey("ctrl", "shift", "a")
-    estado_voo["tripulacao_dec_disparada"] = True
+    if on_ground and landing_lights and not estado_voo["tripulacao_dec_disparada"]:
+        log_e_falar("Cabin crew, takeoff.", "Tripulação decolagem")
+        pyautogui.hotkey("ctrl", "shift", "a")
+        estado_voo["tripulacao_dec_disparada"] = True
 
-  if (
-      not on_ground
-      and gear_ant == 0
-      and gear_atual == 1
-      and not estado_voo["tripulacao_pouso_disparada"]
-  ):
-    log_e_falar("Cabin crew, landing.", "Tripulação pouso")
-    pyautogui.hotkey("ctrl", "shift", "a")
-    estado_voo["tripulacao_pouso_disparada"] = True
+    if (
+        not on_ground
+        and gear_ant == 0
+        and gear_atual == 1
+        and not estado_voo["tripulacao_pouso_disparada"]
+    ):
+        log_e_falar("Cabin crew, landing.", "Tripulação pouso")
+        pyautogui.hotkey("ctrl", "shift", "a")
+        estado_voo["tripulacao_pouso_disparada"] = True
 
-  telemetria["gear_anterior"] = gear_atual
+    telemetria["gear_anterior"] = gear_atual
 
-  if on_ground and as_nos >= 80 and not estado_voo["thrust_set_disparado"]:
-    log_e_falar("80 knots, thrust set.", "80 knots")
-    estado_voo["thrust_set_disparado"] = True
+    if on_ground and as_nos >= 80 and not estado_voo["thrust_set_disparado"]:
+        log_e_falar("80 knots, thrust set.", "80 knots")
+        estado_voo["thrust_set_disparado"] = True
 
-  if on_ground and as_nos >= 100 and not estado_voo["anunciou_100knots"]:
-    log_e_falar("100 knots, crosscheck.", "100 knots")
-    estado_voo["anunciou_100knots"] = True
+    if on_ground and as_nos >= 100 and not estado_voo["anunciou_100knots"]:
+        log_e_falar("100 knots, crosscheck.", "100 knots")
+        estado_voo["anunciou_100knots"] = True
 
 
 # ==========================================
 # COMANDOS DE VOZ
 # ==========================================
 def resolver_checklist_por_voz(texto_limpo):
-  if "checklist" not in texto_limpo:
+    if "checklist" not in texto_limpo:
+        return None
+    for gatilho in CHAVES_CHECKLIST_ORDENADAS:
+        if gatilho in texto_limpo:
+            return MAPA_CHECKLISTS[gatilho]
     return None
-  for gatilho in CHAVES_CHECKLIST_ORDENADAS:
-    if gatilho in texto_limpo:
-      return MAPA_CHECKLISTS[gatilho]
-  return None
+
 
 def aplicar_flaps(estagio, texto_fala, arquivo_audio):
-  log_e_falar(texto_fala, arquivo_audio)
-  enviou_simconnect = False
-  if ae is not None:
-    mapa_eventos = {
-        1: ("FLAPS_1", "FLAPS_INCR"),
-        2: ("FLAPS_2", "FLAPS_INCR"),
-        3: ("FLAPS_3", "FLAPS_INCR"),
-        4: ("FLAPS_DOWN", "FLAPS_INCR"),
-    }
-    evt_direto, evt_incr = mapa_eventos.get(estagio, ("FLAPS_INCR", "FLAPS_INCR"))
-    try:
-      evt = ae.find(evt_direto)
-      if evt is not None:
-        evt(0)
-        enviou_simconnect = True
-    except Exception:
-      pass
+    log_e_falar(texto_fala, arquivo_audio)
+    enviou_simconnect = False
+    if ae is not None:
+        mapa_eventos = {
+            1: ("FLAPS_1", "FLAPS_INCR"),
+            2: ("FLAPS_2", "FLAPS_INCR"),
+            3: ("FLAPS_3", "FLAPS_INCR"),
+            4: ("FLAPS_DOWN", "FLAPS_INCR"),
+        }
+        evt_direto, evt_incr = mapa_eventos.get(estagio, ("FLAPS_INCR", "FLAPS_INCR"))
+        try:
+            with sim_lock:
+                evt = ae.find(evt_direto)
+                if evt is not None:
+                    evt(0)
+                    enviou_simconnect = True
+        except Exception:
+            pass
+
+        if not enviou_simconnect:
+            try:
+                passos = estagio if estagio in (1, 2, 3) else 4
+                with sim_lock:
+                    evt_i = ae.find(evt_incr)
+                    if evt_i is not None:
+                        for _ in range(passos):
+                            evt_i(0)
+                        enviou_simconnect = True
+            except Exception:
+                pass
 
     if not enviou_simconnect:
-      try:
-        passos = estagio if estagio in (1, 2, 3) else 4
-        evt_i = ae.find(evt_incr)
-        if evt_i is not None:
-          for _ in range(passos):
-            evt_i(0)
-          enviou_simconnect = True
-      except Exception:
-        pass
-
-  if not enviou_simconnect:
-    if estagio == 1:
-      pyautogui.press("f7")
-    elif estagio == 2:
-      pyautogui.press("f7")
-      pyautogui.press("f7")
-    elif estagio == 3:
-      pyautogui.press("f7")
-      pyautogui.press("f7")
-      pyautogui.press("f7")
-    elif estagio == 4:
-      pyautogui.press("f8")
+        if estagio == 1:
+            pyautogui.press("f7")
+        elif estagio == 2:
+            pyautogui.press("f7")
+            pyautogui.press("f7")
+        elif estagio == 3:
+            pyautogui.press("f7")
+            pyautogui.press("f7")
+            pyautogui.press("f7")
+        elif estagio == 4:
+            pyautogui.press("f8")
 
 
 def tratar_comando_voz(texto):
-  global estado_checklist, estado_voo
-  texto_limpo = re.sub(r"[^\w\s\.]", "", texto.lower()).strip()
-  texto_sem_ponto = re.sub(r"\s+", " ", texto_limpo.replace(".", " ")).strip()
-  if not texto_sem_ponto:
-    return
-
-  atualizar_gui_logs(f"🎙️ Comandante: {texto_sem_ponto}\n", "#f1f5f9")
-
-  # --- COMANDOS FCU (HEADING / SPEED / FLIGHT LEVEL / ALTITUDE) ---
-  if "heading" in texto_sem_ponto or re.search(r"\bhdg\b", texto_sem_ponto):
-    hdg = extrair_numero_fcu(texto_sem_ponto)
-    if hdg is not None:
-      setar_heading(hdg)
-      return
-
-  if (
-      "speed" in texto_sem_ponto
-      or re.search(r"\bspd\b", texto_sem_ponto)
-      or "knots" in texto_sem_ponto
-  ):
-    spd = extrair_numero_fcu(texto_sem_ponto)
-    if spd is not None:
-      setar_speed(spd)
-      return
-
-  if (
-      "flight level" in texto_sem_ponto
-      or re.search(r"\bfl\b", texto_sem_ponto)
-      or re.search(r"\bf\s+l\b", texto_sem_ponto)
-  ):
-    fl = extrair_numero_fcu(texto_sem_ponto)
-    if fl is not None:
-      setar_altitude_ou_fl(fl, eh_fl=True)
-      return
-
-  if (
-      "altitude" in texto_sem_ponto
-      or "feet" in texto_sem_ponto
-      or re.search(r"\bft\b", texto_sem_ponto)
-      or "set " in texto_sem_ponto
-  ):
-    valor = extrair_numero_fcu(texto_sem_ponto)
-    if valor is not None:
-      eh_fl = (
-          ("flight level" in texto_sem_ponto)
-          or bool(re.search(r"\bfl\b", texto_sem_ponto))
-          or bool(re.search(r"\bf\s+l\b", texto_sem_ponto))
-      )
-      if (
-          not eh_fl
-          and valor < 500
-          and "feet" not in texto_sem_ponto
-          and not re.search(r"\bft\b", texto_sem_ponto)
-      ):
+    global estado_checklist, estado_voo
+    texto_limpo = re.sub(r"[^\w\s\.]", "", texto.lower()).strip()
+    texto_sem_ponto = re.sub(r"\s+", " ", texto_limpo.replace(".", " ")).strip()
+    if not texto_sem_ponto:
         return
-      setar_altitude_ou_fl(valor, eh_fl=eh_fl)
-      return
 
-  # --- CHECKLISTS ---
-  checklist_alvo = resolver_checklist_por_voz(texto_sem_ponto)
-  if checklist_alvo:
-    iniciar_checklist(checklist_alvo)
-    return
+    atualizar_gui_logs(f"🎙️ Comandante: {texto_sem_ponto}\n", "#f1f5f9")
 
-  # --- COMANDOS DE OPERAÇÃO ---
-  if "push and start" in texto_sem_ponto or "push start" in texto_sem_ponto:
-    log_e_falar("Push and start authorized.")
-  elif "pack one on" in texto_sem_ponto or "pack 1 on" in texto_sem_ponto:
-    log_e_falar("Pack one on, check.")
-  elif "pack two on" in texto_sem_ponto or "pack 2 on" in texto_sem_ponto:
-    log_e_falar("Pack two on, check.")
-  elif "flaps one" in texto_sem_ponto or "flaps 1" in texto_sem_ponto:
-    aplicar_flaps(1, "Speed check, flaps 1.", "Flaps 1")
-  elif "flaps two" in texto_sem_ponto or "flaps 2" in texto_sem_ponto:
-    aplicar_flaps(2, "Speed check, flaps 2.", "Flaps 2")
-  elif "flaps three" in texto_sem_ponto or "flaps 3" in texto_sem_ponto:
-    aplicar_flaps(3, "Speed check, flaps 3.", "Flaps 3")
-  elif "flaps full" in texto_sem_ponto:
-    aplicar_flaps(4, "Speed check, flaps full.", "Flaps full")
-  elif "arm spoilers" in texto_sem_ponto or "armar spoilers" in texto_sem_ponto:
-    pyautogui.hotkey("shift", "/")
-  elif "cabin crew takeoff" in texto_sem_ponto or "crew takeoff" in texto_sem_ponto:
-    log_e_falar("Cabin crew, takeoff.", "Tripulação decolagem")
-    pyautogui.hotkey("ctrl", "shift", "a")
-    estado_voo["tripulacao_dec_disparada"] = True
-  elif "cabin crew landing" in texto_sem_ponto or "crew landing" in texto_sem_ponto:
-    log_e_falar("Cabin crew, landing.", "Tripulação pouso")
-    pyautogui.hotkey("ctrl", "shift", "a")
-    estado_voo["tripulacao_pouso_disparada"] = True
+    # --- COMANDOS FCU (HEADING / SPEED / FLIGHT LEVEL / ALTITUDE) ---
+    if "heading" in texto_sem_ponto or re.search(r"\bhdg\b", texto_sem_ponto):
+        hdg = extrair_numero_fcu(texto_sem_ponto)
+        if hdg is not None:
+            setar_heading(hdg)
+            return
+
+    if (
+        "speed" in texto_sem_ponto
+        or re.search(r"\bspd\b", texto_sem_ponto)
+        or "knots" in texto_sem_ponto
+    ):
+        spd = extrair_numero_fcu(texto_sem_ponto)
+        if spd is not None:
+            setar_speed(spd)
+            return
+
+    if (
+        "flight level" in texto_sem_ponto
+        or re.search(r"\bfl\b", texto_sem_ponto)
+        or re.search(r"\bf\s+l\b", texto_sem_ponto)
+    ):
+        fl = extrair_numero_fcu(texto_sem_ponto)
+        if fl is not None:
+            setar_altitude_ou_fl(fl, eh_fl=True)
+            return
+
+    if (
+        "altitude" in texto_sem_ponto
+        or "feet" in texto_sem_ponto
+        or re.search(r"\bft\b", texto_sem_ponto)
+        or "set " in texto_sem_ponto
+    ):
+        valor = extrair_numero_fcu(texto_sem_ponto)
+        if valor is not None:
+            eh_fl = (
+                ("flight level" in texto_sem_ponto)
+                or bool(re.search(r"\bfl\b", texto_sem_ponto))
+                or bool(re.search(r"\bf\s+l\b", texto_sem_ponto))
+            )
+            if (
+                not eh_fl
+                and valor < 500
+                and "feet" not in texto_sem_ponto
+                and not re.search(r"\bft\b", texto_sem_ponto)
+            ):
+                return
+            setar_altitude_ou_fl(valor, eh_fl=eh_fl)
+            return
+
+    # --- CHECKLISTS ---
+    checklist_alvo = resolver_checklist_por_voz(texto_sem_ponto)
+    if checklist_alvo:
+        iniciar_checklist(checklist_alvo)
+        return
+
+    # --- COMANDOS DE OPERAÇÃO ---
+    if "push and start" in texto_sem_ponto or "push start" in texto_sem_ponto:
+        log_e_falar("Push and start authorized.")
+    elif "pack one on" in texto_sem_ponto or "pack 1 on" in texto_sem_ponto:
+        log_e_falar("Pack one on, check.")
+    elif "pack two on" in texto_sem_ponto or "pack 2 on" in texto_sem_ponto:
+        log_e_falar("Pack two on, check.")
+    elif "flaps one" in texto_sem_ponto or "flaps 1" in texto_sem_ponto:
+        aplicar_flaps(1, "Speed check, flaps 1.", "Flaps 1")
+    elif "flaps two" in texto_sem_ponto or "flaps 2" in texto_sem_ponto:
+        aplicar_flaps(2, "Speed check, flaps 2.", "Flaps 2")
+    elif "flaps three" in texto_sem_ponto or "flaps 3" in texto_sem_ponto:
+        aplicar_flaps(3, "Speed check, flaps 3.", "Flaps 3")
+    elif "flaps full" in texto_sem_ponto:
+        aplicar_flaps(4, "Speed check, flaps full.", "Flaps full")
+    elif "arm spoilers" in texto_sem_ponto or "armar spoilers" in texto_sem_ponto:
+        pyautogui.hotkey("shift", "/")
+    elif "cabin crew takeoff" in texto_sem_ponto or "crew takeoff" in texto_sem_ponto:
+        log_e_falar("Cabin crew, takeoff.", "Tripulação decolagem")
+        pyautogui.hotkey("ctrl", "shift", "a")
+        estado_voo["tripulacao_dec_disparada"] = True
+    elif "cabin crew landing" in texto_sem_ponto or "crew landing" in texto_sem_ponto:
+        log_e_falar("Cabin crew, landing.", "Tripulação pouso")
+        pyautogui.hotkey("ctrl", "shift", "a")
+        estado_voo["tripulacao_pouso_disparada"] = True
+
 
 # ==========================================
 # CAPTURA DE ÁUDIO & MEDIDOR VU (SIMPLES)
 # ==========================================
 def callback_audio(indata, frames, time_info, status):
-  if estado_checklist["ativa"] or config_volumes["mic_mutado"]:
-    return
-  audio_modificado = indata * float(config_volumes["mic_gain"])
-  audio_queue.put(audio_modificado.copy())
+    if estado_checklist["ativa"] or config_volumes["mic_mutado"]:
+        return
+    audio_modificado = indata * float(config_volumes["mic_gain"])
+    audio_queue.put(audio_modificado.copy())
 
 
 def loop_escuta():
-  LIMIAR_VOLUME = 0.025
-  BLOCOS_SILENCIO_FIM = 8
+    LIMIAR_VOLUME = 0.025
+    BLOCOS_SILENCIO_FIM = 8
 
-  gravando = False
-  buffer_fala = []
-  blocos_silencio = 0
-  usar_padrao_sistema = False
+    gravando = False
+    buffer_fala = []
+    blocos_silencio = 0
+    usar_padrao_sistema = False
 
-  while True:
-    try:
-      in_dev = None if usar_padrao_sistema else config_volumes["input_device"]
-      with sd.InputStream(
-          device=in_dev,
-          samplerate=SAMPLE_RATE,
-          blocksize=1600,
-          dtype="float32",
-          channels=1,
-          callback=callback_audio,
-      ):
-        while True:
-          if (
-              not usar_padrao_sistema
-              and config_volumes["input_device"] != in_dev
-          ):
-            break
+    while True:
+        try:
+            in_dev = None if usar_padrao_sistema else config_volumes["input_device"]
+            with sd.InputStream(
+                device=in_dev,
+                samplerate=SAMPLE_RATE,
+                blocksize=1600,
+                dtype="float32",
+                channels=1,
+                callback=callback_audio,
+            ):
+                while True:
+                    if (
+                        not usar_padrao_sistema
+                        and config_volumes["input_device"] != in_dev
+                    ):
+                        break
 
-          try:
-            bloco = audio_queue.get(timeout=0.5).flatten()
-          except queue.Empty:
-            continue
+                    try:
+                        bloco = audio_queue.get(timeout=0.5).flatten()
+                    except queue.Empty:
+                        continue
 
-          if estado_checklist["ativa"] or config_volumes["mic_mutado"]:
-            gravando = False
-            buffer_fala = []
-            blocos_silencio = 0
-            atualizar_vu_meter(0.0)
-            continue
+                    if estado_checklist["ativa"] or config_volumes["mic_mutado"]:
+                        gravando = False
+                        buffer_fala = []
+                        blocos_silencio = 0
+                        atualizar_vu_meter(0.0)
+                        continue
 
-          volume_rms = float(np.sqrt(np.mean(bloco**2)))
-          atualizar_vu_meter(volume_rms)
+                    volume_rms = float(np.sqrt(np.mean(bloco**2)))
+                    atualizar_vu_meter(volume_rms)
 
-          if volume_rms > LIMIAR_VOLUME:
-            if not gravando:
-              gravando = True
-              buffer_fala = []
-            buffer_fala.append(bloco)
-            blocos_silencio = 0
-          elif gravando:
-            buffer_fala.append(bloco)
-            blocos_silencio += 1
+                    if volume_rms > LIMIAR_VOLUME:
+                        if not gravando:
+                            gravando = True
+                            buffer_fala = []
+                        buffer_fala.append(bloco)
+                        blocos_silencio = 0
+                    elif gravando:
+                        buffer_fala.append(bloco)
+                        blocos_silencio += 1
 
-            if blocos_silencio >= BLOCOS_SILENCIO_FIM:
-              gravando = False
-              audio_completo = np.concatenate(buffer_fala)
-              buffer_fala = []
+                        if blocos_silencio >= BLOCOS_SILENCIO_FIM:
+                            gravando = False
+                            audio_completo = np.concatenate(buffer_fala)
+                            buffer_fala = []
 
-              if len(audio_completo) > SAMPLE_RATE * 0.8:
-                segments, _ = whisper_model.transcribe(
-                    audio_completo,
-                    language="en",
-                    initial_prompt=AVIATION_PROMPT,
-                    beam_size=1,
-                )
-                texto_final = " ".join([seg.text for seg in segments]).strip()
-                if texto_final:
-                  tratar_comando_voz(texto_final)
-    except Exception:
-      usar_padrao_sistema = not usar_padrao_sistema
-      time.sleep(1.5)
+                            if len(audio_completo) > SAMPLE_RATE * 0.8:
+                                segments, _ = whisper_model.transcribe(
+                                    audio_completo,
+                                    language="en",
+                                    initial_prompt=AVIATION_PROMPT,
+                                    beam_size=1,
+                                )
+                                texto_final = " ".join([seg.text for seg in segments]).strip()
+                                if texto_final:
+                                    tratar_comando_voz(texto_final)
+        except Exception:
+            usar_padrao_sistema = not usar_padrao_sistema
+            time.sleep(1.5)
 
 
 def listar_dispositivos_reais():
-  try:
-    all_devices = sd.query_devices()
-    mics = [("System Default Microphone", None)]
-    outs = [("System Default Speaker", None)]
-    nomes_mic_vistos, nomes_out_vistos = set(), set()
+    try:
+        all_devices = sd.query_devices()
+        mics = [("System Default Microphone", None)]
+        outs = [("System Default Speaker", None)]
+        nomes_mic_vistos, nomes_out_vistos = set(), set()
 
-    for i, d in enumerate(all_devices):
-      nome = d["name"].strip()
-      if any(
-          ign in nome.lower()
-          for ign in ["mapeador", "sound mapper", "primary sound"]
-      ):
-        continue
-      if d["max_input_channels"] > 0 and nome not in nomes_mic_vistos:
-        mics.append((nome, i))
-        nomes_mic_vistos.add(nome)
-      if d["max_output_channels"] > 0 and nome not in nomes_out_vistos:
-        outs.append((nome, i))
-        nomes_out_vistos.add(nome)
+        for i, d in enumerate(all_devices):
+            nome = d["name"].strip()
+            if any(
+                ign in nome.lower()
+                for ign in ["mapeador", "sound mapper", "primary sound"]
+            ):
+                continue
+            if d["max_input_channels"] > 0 and nome not in nomes_mic_vistos:
+                mics.append((nome, i))
+                nomes_mic_vistos.add(nome)
+            if d["max_output_channels"] > 0 and nome not in nomes_out_vistos:
+                outs.append((nome, i))
+                nomes_out_vistos.add(nome)
 
-    return mics, outs
-  except Exception:
-    return [("System Default Microphone", None)], [
-        ("System Default Speaker", None)
-    ]
+        return mics, outs
+    except Exception:
+        return [("System Default Microphone", None)], [
+            ("System Default Speaker", None)
+        ]
 
 
 # ==========================================
@@ -1227,38 +1168,38 @@ out_names = [o[0] for o in out_list]
 
 
 def selecionar_mic(event):
-  idx_sel = combo_mic.current()
-  if idx_sel >= 0:
-    config_volumes["input_device"] = mic_list[idx_sel][1]
+    idx_sel = combo_mic.current()
+    if idx_sel >= 0:
+        config_volumes["input_device"] = mic_list[idx_sel][1]
 
 
 def selecionar_out(event):
-  idx_sel = combo_out.current()
-  if idx_sel >= 0:
-    config_volumes["output_device"] = out_list[idx_sel][1]
+    idx_sel = combo_out.current()
+    if idx_sel >= 0:
+        config_volumes["output_device"] = out_list[idx_sel][1]
 
 
 def atualizar_vol_mic(val):
-  config_volumes["mic_gain"] = float(val)
+    config_volumes["mic_gain"] = float(val)
 
 
 def atualizar_vol_app(val):
-  config_volumes["app_volume"] = float(val)
+    config_volumes["app_volume"] = float(val)
 
 
 def alternar_mute_mic():
-  config_volumes["mic_mutado"] = not config_volumes["mic_mutado"]
-  if config_volumes["mic_mutado"]:
-    btn_mute.config(
-        text="🔇 MIC MUTED (CLICK TO UNMUTE)",
-        bg="#3b1818",
-        fg=COR_ECAM_VERMELHO,
-    )
-    vu_bar["value"] = 0
-  else:
-    btn_mute.config(
-        text="🎙️ MIC ACTIVE (LISTENING)", bg="#132e22", fg=COR_ECAM_VERDE
-    )
+    config_volumes["mic_mutado"] = not config_volumes["mic_mutado"]
+    if config_volumes["mic_mutado"]:
+        btn_mute.config(
+            text="🔇 MIC MUTED (CLICK TO UNMUTE)",
+            bg="#3b1818",
+            fg=COR_ECAM_VERMELHO,
+        )
+        vu_bar["value"] = 0
+    else:
+        btn_mute.config(
+            text="🎙️ MIC ACTIVE (LISTENING)", bg="#132e22", fg=COR_ECAM_VERDE
+        )
 
 
 tk.Label(
@@ -1276,8 +1217,8 @@ combo_mic = ttk.Combobox(
     style="ECAM.TCombobox",
 )
 if mic_names:
-  combo_mic.current(0)
-  config_volumes["input_device"] = mic_list[0][1]
+    combo_mic.current(0)
+    config_volumes["input_device"] = mic_list[0][1]
 combo_mic.grid(row=0, column=1, columnspan=2, padx=10, pady=5, sticky="ew")
 combo_mic.bind("<<ComboboxSelected>>", selecionar_mic)
 
@@ -1296,8 +1237,8 @@ combo_out = ttk.Combobox(
     style="ECAM.TCombobox",
 )
 if out_names:
-  combo_out.current(0)
-  config_volumes["output_device"] = out_list[0][1]
+    combo_out.current(0)
+    config_volumes["output_device"] = out_list[0][1]
 combo_out.grid(row=1, column=1, columnspan=2, padx=10, pady=5, sticky="ew")
 combo_out.bind("<<ComboboxSelected>>", selecionar_out)
 
@@ -1404,22 +1345,22 @@ nomes_botoes = [
 ]
 
 for idx, (label_btn, chave_chk) in enumerate(nomes_botoes):
-  r, c = divmod(idx, 4)
-  btn = tk.Button(
-      frame_botoes,
-      text=label_btn,
-      bg="#1e293b",
-      fg=COR_TEXTO,
-      activebackground="#334155",
-      activeforeground=COR_ECAM_CIANO,
-      font=("Consolas", 8, "bold"),
-      bd=0,
-      pady=6,
-      cursor="hand2",
-      command=lambda k=chave_chk: iniciar_checklist(k),
-  )
-  btn.grid(row=r, column=c, padx=5, pady=5, sticky="ew")
-  frame_botoes.columnconfigure(c, weight=1)
+    r, c = divmod(idx, 4)
+    btn = tk.Button(
+        frame_botoes,
+        text=label_btn,
+        bg="#1e293b",
+        fg=COR_TEXTO,
+        activebackground="#334155",
+        activeforeground=COR_ECAM_CIANO,
+        font=("Consolas", 8, "bold"),
+        bd=0,
+        pady=6,
+        cursor="hand2",
+        command=lambda k=chave_chk: iniciar_checklist(k),
+    )
+    btn.grid(row=r, column=c, padx=5, pady=5, sticky="ew")
+    frame_botoes.columnconfigure(c, weight=1)
 
 # --- PROGRESSO DA CHECKLIST ATUAL ---
 frame_checklist_visual = tk.Frame(
@@ -1487,38 +1428,38 @@ txt_logs.pack(fill="both", expand=True, padx=8, pady=8)
 
 
 def atualizar_gui_logs(texto, cor="#00e676"):
-  def _insert():
-    tag_name = f"cor_{cor}"
-    txt_logs.tag_config(tag_name, foreground=cor)
-    txt_logs.insert(tk.END, texto, tag_name)
-    txt_logs.see(tk.END)
+    def _insert():
+        tag_name = f"cor_{cor}"
+        txt_logs.tag_config(tag_name, foreground=cor)
+        txt_logs.insert(tk.END, texto, tag_name)
+        txt_logs.see(tk.END)
 
-  root.after(0, _insert)
+    root.after(0, _insert)
 
 
 def atualizar_vu_meter(rms):
-  nivel = min(100, int((rms / 0.12) * 100))
-  root.after(0, lambda: vu_bar.configure(value=nivel))
+    nivel = min(100, int((rms / 0.12) * 100))
+    root.after(0, lambda: vu_bar.configure(value=nivel))
 
 
 def atualizar_status_sim(conectado):
-  def _status():
-    if conectado:
-      lbl_status.config(
-          text="● MSFS CONNECTED", bg="#132e22", fg=COR_ECAM_VERDE
-      )
-    else:
-      lbl_status.config(
-          text="● SEARCHING MSFS...", bg="#2a1c15", fg=COR_ECAM_AMBAR
-      )
+    def _status():
+        if conectado:
+            lbl_status.config(
+                text="● MSFS CONNECTED", bg="#132e22", fg=COR_ECAM_VERDE
+            )
+        else:
+            lbl_status.config(
+                text="● SEARCHING MSFS...", bg="#2a1c15", fg=COR_ECAM_AMBAR
+            )
 
-  root.after(0, _status)
+    root.after(0, _status)
 
 
 if __name__ == "__main__":
-  atualizar_gui_logs(
-      "🟢 Sistema inicializado. Aguardando comandos de voz...\n", "#00e676"
-  )
-  threading.Thread(target=monitorar_simulador, daemon=True).start()
-  threading.Thread(target=loop_escuta, daemon=True).start()
-  root.mainloop()
+    atualizar_gui_logs(
+        "🟢 Sistema inicializado. Aguardando comandos de voz...\n", "#00e676"
+    )
+    threading.Thread(target=monitorar_simulador, daemon=True).start()
+    threading.Thread(target=loop_escuta, daemon=True).start()
+    root.mainloop()
