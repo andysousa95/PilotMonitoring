@@ -344,6 +344,40 @@ def _enviar_evento_msfs(nome_evento, valor=0):
 
 _fila_comandos_fcu = queue.Queue()
 
+def _enviar_evento_fcu_seguro(nome_evento, valor):
+  #Dispara evento do SimConnect sem derrubar o app se falhar ou não estar conectado.#
+  if sm is None or ae is None:
+    return False
+  try:
+    evento = ae.find(nome_evento)
+    if evento is None:
+      return False
+    evento(int(valor))
+    return True
+  except BaseException as e:
+    try:
+      atualizar_gui_logs(
+          f"⚠️ Falha no evento {nome_evento} ({valor}): {e}\n", "#ffab00"
+      )
+    except Exception:
+      pass
+    return False
+
+def _responder_comando_seguro(texto):
+  """Atualiza log e fala sem deixar erro de TTS/áudio derrubar o executável."""
+  try:
+    atualizar_gui_logs(f"👨‍✈️ Copiloto: {texto}\n", "#00e5ff")
+  except Exception:
+    pass
+
+  try:
+    if piper_voice is not None:
+      falar_tts_piper(texto)
+  except BaseException as e:
+    try:
+      atualizar_gui_logs(f"⚠️ Aviso TTS: {e}\n", "#ffab00")
+    except Exception:
+      pass
 
 def _executar_fcu_no_simconnect(tipo, valor):
   if sm is None or ae is None:
@@ -391,30 +425,63 @@ def _falar_com_seguranca(texto, arquivo_audio=None):
 def setar_heading(hdg):
   try:
     hdg_num = int(hdg)
-    if 0 <= hdg_num <= 360:
-      hdg_alvo = 360 if hdg_num == 0 else hdg_num
-      log_e_falar(f"Heading {hdg_alvo:03d} set.")
-  except Exception:
-    pass
+    if not (0 <= hdg_num <= 360):
+      atualizar_gui_logs(
+          f"⚠️ Heading fora do intervalo (000-360): {hdg}\n", "#ff5252"
+      )
+      return
+
+    hdg_alvo = 360 if hdg_num == 0 else hdg_num
+    _enviar_evento_fcu_seguro("HEADING_BUG_SET", hdg_alvo)
+    _responder_comando_seguro(f"Heading {hdg_alvo:03d} set.")
+  except BaseException as e:
+    try:
+      atualizar_gui_logs(f"❌ Erro em setar_heading: {e}\n", "#ff5252")
+    except Exception:
+      pass
 
 def setar_speed(spd):
   try:
     spd_num = int(spd)
-    if 100 <= spd_num <= 399:
-      log_e_falar(f"Speed {spd_num} knots set.")
-  except Exception:
-    pass
+    if not (100 <= spd_num <= 399):
+      atualizar_gui_logs(
+          f"⚠️ Speed fora do intervalo (100-399): {spd}\n", "#ff5252"
+      )
+      return
 
+    _enviar_evento_fcu_seguro("AP_SPD_VAR_SET", spd_num)
+    _responder_comando_seguro(f"Speed {spd_num} knots set.")
+  except BaseException as e:
+    try:
+      atualizar_gui_logs(f"❌ Erro em setar_speed: {e}\n", "#ff5252")
+    except Exception:
+      pass
 
 def setar_altitude_ou_fl(valor, eh_fl=True):
   try:
     val_num = int(valor)
-    if eh_fl and 1 <= val_num <= 450:
-      log_e_falar(f"Flight level {val_num:03d} set.")
-    elif not eh_fl and 100 <= val_num <= 45000:
-      log_e_falar(f"Altitude {val_num} feet set.")
-  except Exception:
-    pass
+    if eh_fl:
+      if not (1 <= val_num <= 450):
+        atualizar_gui_logs(f"⚠️ FL fora do intervalo (1-450): {valor}\n", "#ff5252")
+        return
+      altitude_pes = int(val_num * 100)
+      texto_fala = f"Flight level {val_num:03d} set."
+    else:
+      if not (100 <= val_num <= 45000):
+        atualizar_gui_logs(
+            f"⚠️ Altitude fora do intervalo (100-45000): {valor}\n", "#ff5252"
+        )
+        return
+      altitude_pes = int(val_num)
+      texto_fala = f"Altitude {altitude_pes} feet set."
+
+    _enviar_evento_fcu_seguro("AP_ALT_VAR_SET_ENGLISH", altitude_pes)
+    _responder_comando_seguro(texto_fala)
+  except BaseException as e:
+    try:
+      atualizar_gui_logs(f"❌ Erro em setar_altitude_ou_fl: {e}\n", "#ff5252")
+    except Exception:
+      pass
 
 # ==========================================
 # REPRODUÇÃO DE ÁUDIO (THREAD-SAFE)
