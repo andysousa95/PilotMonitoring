@@ -1,4 +1,7 @@
 import faulthandler
+import logging
+import platform
+import traceback
 import os
 import queue
 import re
@@ -18,6 +21,67 @@ base_log_dir = (
     if getattr(sys, "frozen", False)
     else os.path.dirname(os.path.abspath(__file__))
 )
+
+# Diagnostico persistente: grava ao lado do .exe (ou do .py em desenvolvimento).
+# O FileHandler faz flush a cada registro; assim, eventos recentes sobrevivem
+# mesmo se o processo encerrar inesperadamente.
+DIAGNOSTICO_PATH = os.path.join(base_log_dir, "diagnostico.log")
+logger = logging.getLogger("A320Copilot")
+logger.setLevel(logging.DEBUG)
+logger.propagate = False
+try:
+    _diag_handler = logging.FileHandler(
+        DIAGNOSTICO_PATH, mode="a", encoding="utf-8", delay=False
+    )
+    _diag_handler.setLevel(logging.DEBUG)
+    _diag_handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s | %(levelname)s | %(threadName)s | %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+    )
+    logger.addHandler(_diag_handler)
+    logger.info("=" * 72)
+    logger.info("INICIALIZACAO DO COPILOTO")
+    logger.info("Diretorio de diagnostico: %s", base_log_dir)
+    logger.info("Executavel: %s", sys.executable)
+    logger.info("Arquivo-fonte: %s", os.path.abspath(__file__))
+    logger.info("Python: %s", sys.version.replace("\n", " "))
+    logger.info("Plataforma: %s", platform.platform())
+    logger.info("Executando congelado (PyInstaller): %s", getattr(sys, "frozen", False))
+except Exception:
+    # A falha ao abrir o log nao deve impedir a inicializacao do aplicativo.
+    logger.addHandler(logging.NullHandler())
+
+def _registrar_excecao_principal(tipo, valor, tb):
+    try:
+        logger.critical(
+            "EXCECAO NA THREAD PRINCIPAL NAO TRATADA",
+            exc_info=(tipo, valor, tb),
+        )
+        for handler in logger.handlers:
+            handler.flush()
+    except Exception:
+        pass
+    sys.__excepthook__(tipo, valor, tb)
+
+sys.excepthook = _registrar_excecao_principal
+
+def _registrar_excecao_thread(args):
+    try:
+        logger.critical(
+            "EXCECAO NAO TRATADA EM THREAD: %s",
+            getattr(args.thread, "name", "thread desconhecida"),
+            exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+        )
+        for handler in logger.handlers:
+            handler.flush()
+    except Exception:
+        pass
+
+if hasattr(threading, "excepthook"):
+    threading.excepthook = _registrar_excecao_thread
+
 _fh_file = open(
     os.path.join(base_log_dir, "fault_crash.log"),
     "w",
@@ -492,6 +556,7 @@ def falar_tts_piper_sincrono(texto):
                         )
                         sd.wait()
                     except Exception:
+                        logger.exception("Falha ao reproduzir Piper no dispositivo selecionado; tentando dispositivo padrao")
                         sd.play(
                             audio_data,
                             samplerate=piper_voice.config.sample_rate,
@@ -500,7 +565,7 @@ def falar_tts_piper_sincrono(texto):
                         sd.wait()
                     return
             except Exception:
-                pass
+                logger.exception("Falha na sintese/reproducao Piper; tentando fallback SAPI")
 
         _falar_windows_sapi_ps(texto_voz)
 
@@ -735,23 +800,25 @@ def _executar_acao_simconnect(aq_inst, ae_inst, eventos_cache, tipo, alvo, val):
             if evt_obj is not None:
                 evt_obj(int(val))
         except Exception:
-            pass
+            logger.exception("Erro ao executar evento SimConnect %s com valor %s", alvo, val)
     elif tipo == "LVAR":
         try:
             # pySimConnect permite ler/gravar LVars prefixadas com L: via AircraftRequests
             lvar_key = alvo if alvo.startswith("L:") else f"L:{alvo}"
             aq_inst.set(lvar_key, float(val))
         except Exception:
-            pass
+            logger.exception("Erro ao gravar LVar %s com valor %s", alvo, val)
 
 
 def monitorar_simulador():
     global sm, aq, ae
     while True:
         try:
+            logger.info("Tentando conectar ao MSFS via SimConnect")
             sm = SimConnect()
             aq = AircraftRequests(sm)
             ae = AircraftEvents(sm)
+            logger.info("Conexao SimConnect estabelecida")
             eventos_cache = {}
             atualizar_status_sim(True)
             while True:
@@ -764,7 +831,7 @@ def monitorar_simulador():
                     except queue.Empty:
                         break
                     except Exception:
-                        pass
+                        logger.exception("Erro ao processar item da fila SimConnect")
 
                 telemetria["altitude"] = aq.get("PLANE_ALTITUDE") or 0
                 telemetria["airspeed"] = aq.get("AIRSPEED_INDICATED") or 0
@@ -777,6 +844,7 @@ def monitorar_simulador():
                 executar_logica_automatica()
                 time.sleep(0.15)
         except Exception:
+            logger.exception("Falha no monitoramento/conexao SimConnect; nova tentativa em 4 segundos")
             sm = None
             aq = None
             ae = None
@@ -1055,6 +1123,10 @@ def loop_escuta():
                                 if texto_final:
                                     tratar_comando_voz(texto_final)
         except Exception:
+            logger.exception(
+                "Erro no loop de escuta; alternando dispositivo de entrada (padrao=%s)",
+                usar_padrao_sistema,
+            )
             usar_padrao_sistema = not usar_padrao_sistema
             time.sleep(1.5)
 
@@ -1480,6 +1552,7 @@ def atualizar_status_sim(conectado):
 
 
 if __name__ == "__main__":
+    logger.info("Inicializando interface e threads de servico")
     atualizar_gui_logs(
         "🟢 Sistema inicializado. Aguardando comandos de voz...\n", "#00e676"
     )
