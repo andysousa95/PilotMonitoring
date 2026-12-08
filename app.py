@@ -1,3 +1,4 @@
+import ctypes
 import os
 import queue
 import re
@@ -243,7 +244,7 @@ CHAVES_CHECKLIST_ORDENADAS = sorted(
 
 
 # ==========================================
-# FRASEOLOGIA & COMANDOS FCU (EVENTOS NATIVOS MSFS)
+# FRASEOLOGIA & COMANDOS FCU (CUSTOM EVENTS FBW A2NX)
 # ==========================================
 def numero_para_fraseologia(texto):
     def _substituir(match):
@@ -285,7 +286,11 @@ def extrair_numero_fcu(texto):
 
 
 def _enfileirar_evento_sim(nome_evento, valor=0):
-    fila_eventos_sim.put((nome_evento, int(valor)))
+    fila_eventos_sim.put(("NATIVO", nome_evento, int(valor)))
+
+
+def _enfileirar_evento_fbw(nome_evento_fbw, valor=0):
+    fila_eventos_sim.put(("FBW", nome_evento_fbw, int(valor)))
 
 
 def setar_heading(hdg):
@@ -298,8 +303,8 @@ def setar_heading(hdg):
 
     hdg_alvo = 360 if hdg_num == 0 else hdg_num
     hdg_sim = hdg_num % 360
-    _enfileirar_evento_sim("HEADING_BUG_SET", hdg_sim)
-    _enfileirar_evento_sim("AP_PANEL_HEADING_HOLD", 1)
+    _enfileirar_evento_fbw("A32NX.FCU_HDG_SET", hdg_sim)
+    _enfileirar_evento_fbw("A32NX.FCU_HDG_PULL", 0)
     log_e_falar(f"Heading {hdg_alvo:03d} set.")
 
 
@@ -311,8 +316,8 @@ def setar_speed(spd):
         )
         return
 
-    _enfileirar_evento_sim("AP_SPD_VAR_SET", spd_num)
-    _enfileirar_evento_sim("AP_PANEL_SPEED_HOLD", 1)
+    _enfileirar_evento_fbw("A32NX.FCU_SPD_SET", spd_num)
+    _enfileirar_evento_fbw("A32NX.FCU_SPD_PULL", 0)
     log_e_falar(f"Speed {spd_num} knots set.")
 
 
@@ -702,6 +707,33 @@ telemetria = {
 }
 
 
+def _disparar_evento_fbw_direto(sm_inst, fbw_cache, nome_evento, valor):
+    try:
+        if nome_evento not in fbw_cache:
+            evt_id = 0x1100 + len(fbw_cache)
+            hr = sm_inst.dll.MapClientEventToSimEvent(
+                sm_inst.hSimConnect,
+                ctypes.c_ulong(evt_id),
+                nome_evento.encode("utf-8"),
+            )
+            if hr != 0:
+                return False
+            fbw_cache[nome_evento] = evt_id
+
+        evt_id = fbw_cache[nome_evento]
+        sm_inst.dll.TransmitClientEvent(
+            sm_inst.hSimConnect,
+            ctypes.c_ulong(0),
+            ctypes.c_ulong(evt_id),
+            ctypes.c_ulong(int(valor) & 0xFFFFFFFF),
+            ctypes.c_ulong(1),
+            ctypes.c_ulong(16),
+        )
+        return True
+    except Exception:
+        return False
+
+
 def monitorar_simulador():
     global sm, aq, ae
     while True:
@@ -710,16 +742,22 @@ def monitorar_simulador():
             aq = AircraftRequests(sm)
             ae = AircraftEvents(sm)
             eventos_cache = {}
+            fbw_eventos_cache = {}
             atualizar_status_sim(True)
             while True:
                 while not fila_eventos_sim.empty():
                     try:
-                        nome_evt, val = fila_eventos_sim.get_nowait()
-                        if nome_evt not in eventos_cache:
-                            eventos_cache[nome_evt] = ae.find(nome_evt)
-                        evt_obj = eventos_cache.get(nome_evt)
-                        if evt_obj is not None:
-                            evt_obj(int(val))
+                        tipo, nome_evt, val = fila_eventos_sim.get_nowait()
+                        if tipo == "FBW":
+                            _disparar_evento_fbw_direto(
+                                sm, fbw_eventos_cache, nome_evt, val
+                            )
+                        else:
+                            if nome_evt not in eventos_cache:
+                                eventos_cache[nome_evt] = ae.find(nome_evt)
+                            evt_obj = eventos_cache.get(nome_evt)
+                            if evt_obj is not None:
+                                evt_obj(int(val))
                     except queue.Empty:
                         break
                     except Exception:
