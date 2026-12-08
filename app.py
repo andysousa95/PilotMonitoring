@@ -285,7 +285,11 @@ def extrair_numero_fcu(texto):
 
 
 def _enfileirar_evento_sim(nome_evento, valor=0):
-    fila_eventos_sim.put((nome_evento, int(valor)))
+    fila_eventos_sim.put(("EVENT", nome_evento, int(valor)))
+
+
+def _enfileirar_lvar_sim(nome_lvar, valor):
+    fila_eventos_sim.put(("LVAR", nome_lvar, float(valor)))
 
 
 def setar_heading(hdg):
@@ -297,7 +301,10 @@ def setar_heading(hdg):
         return
 
     hdg_alvo = 360 if hdg_num == 0 else hdg_num
-    _enfileirar_evento_sim("HEADING_BUG_SET", hdg_num % 360)
+    hdg_sim = hdg_num % 360
+    _enfileirar_evento_sim("HEADING_SLOT_INDEX_SET", 2)
+    _enfileirar_lvar_sim("L:A32NX_AUTOPILOT_HEADING_SELECTED", hdg_sim)
+    _enfileirar_evento_sim("HEADING_BUG_SET", hdg_sim)
     log_e_falar(f"Heading {hdg_alvo:03d} set.")
 
 
@@ -309,6 +316,8 @@ def setar_speed(spd):
         )
         return
 
+    _enfileirar_evento_sim("SPEED_SLOT_INDEX_SET", 2)
+    _enfileirar_lvar_sim("L:A32NX_AUTOPILOT_SPEED_SELECTED", spd_num)
     _enfileirar_evento_sim("AP_SPD_VAR_SET", spd_num)
     log_e_falar(f"Speed {spd_num} knots set.")
 
@@ -711,12 +720,15 @@ def monitorar_simulador():
             while True:
                 while not fila_eventos_sim.empty():
                     try:
-                        nome_evt, val = fila_eventos_sim.get_nowait()
-                        if nome_evt not in eventos_cache:
-                            eventos_cache[nome_evt] = ae.find(nome_evt)
-                        evt_obj = eventos_cache.get(nome_evt)
-                        if evt_obj is not None:
-                            evt_obj(int(val))
+                        tipo, nome_alvo, val = fila_eventos_sim.get_nowait()
+                        if tipo == "LVAR":
+                            aq.set(nome_alvo, float(val))
+                        else:
+                            if nome_alvo not in eventos_cache:
+                                eventos_cache[nome_alvo] = ae.find(nome_alvo)
+                            evt_obj = eventos_cache.get(nome_alvo)
+                            if evt_obj is not None:
+                                evt_obj(int(val))
                     except queue.Empty:
                         break
                     except Exception:
