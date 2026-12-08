@@ -1,4 +1,3 @@
-import ctypes
 import os
 import queue
 import re
@@ -88,19 +87,30 @@ except Exception as e:
     )
     sys.exit(1)
 
-# Piper TTS apenas em execução .py (no .exe usamos SAPI5 nativo via pyttsx3/win32com)
+# Piper TTS em memória (sem subprocesso, funciona tanto no .py quanto no .exe)
 piper_voice = None
-if not IS_FROZEN:
-    try:
-        from piper.voice import PiperVoice
+piper_erro_init = None
+try:
+    from piper.voice import PiperVoice
 
-        if os.path.exists(PIPER_DIR):
-            for f in os.listdir(PIPER_DIR):
-                if f.endswith(".onnx"):
-                    piper_voice = PiperVoice.load(os.path.join(PIPER_DIR, f))
-                    break
-    except Exception:
-        pass
+    if os.path.exists(PIPER_DIR):
+        for f in os.listdir(PIPER_DIR):
+            if f.endswith(".onnx"):
+                caminho_onnx = os.path.join(PIPER_DIR, f)
+                caminho_json = caminho_onnx + ".json"
+                if os.path.exists(caminho_json):
+                    piper_voice = PiperVoice.load(
+                        caminho_onnx, config_path=caminho_json
+                    )
+                else:
+                    piper_voice = PiperVoice.load(caminho_onnx)
+                break
+        if piper_voice is None:
+            piper_erro_init = f"Nenhum arquivo .onnx encontrado em: {PIPER_DIR}"
+    else:
+        piper_erro_init = f"Pasta piper-voice não encontrada: {PIPER_DIR}"
+except Exception as e:
+    piper_erro_init = str(e)
 
 AVIATION_PROMPT = (
     "Airbus A320 cockpit preparation checklist, before start checklist, after"
@@ -244,7 +254,7 @@ CHAVES_CHECKLIST_ORDENADAS = sorted(
 
 
 # ==========================================
-# FRASEOLOGIA & COMANDOS FCU (CUSTOM EVENTS FBW A2NX)
+# FRASEOLOGIA & COMANDOS FCU
 # ==========================================
 def numero_para_fraseologia(texto):
     def _substituir(match):
@@ -286,11 +296,7 @@ def extrair_numero_fcu(texto):
 
 
 def _enfileirar_evento_sim(nome_evento, valor=0):
-    fila_eventos_sim.put(("NATIVO", nome_evento, int(valor)))
-
-
-def _enfileirar_evento_fbw(nome_evento_fbw, valor=0):
-    fila_eventos_sim.put(("FBW", nome_evento_fbw, int(valor)))
+    fila_eventos_sim.put((nome_evento, int(valor)))
 
 
 def setar_heading(hdg):
@@ -302,9 +308,7 @@ def setar_heading(hdg):
         return
 
     hdg_alvo = 360 if hdg_num == 0 else hdg_num
-    hdg_sim = hdg_num % 360
-    _enfileirar_evento_fbw("A32NX.FCU_HDG_SET", hdg_sim)
-    _enfileirar_evento_fbw("A32NX.FCU_HDG_PULL", 0)
+    _enfileirar_evento_sim("HEADING_BUG_SET", hdg_num % 360)
     log_e_falar(f"Heading {hdg_alvo:03d} set.")
 
 
@@ -316,8 +320,7 @@ def setar_speed(spd):
         )
         return
 
-    _enfileirar_evento_fbw("A32NX.FCU_SPD_SET", spd_num)
-    _enfileirar_evento_fbw("A32NX.FCU_SPD_PULL", 0)
+    _enfileirar_evento_sim("AP_SPD_VAR_SET", spd_num)
     log_e_falar(f"Speed {spd_num} knots set.")
 
 
@@ -345,7 +348,7 @@ def setar_altitude_ou_fl(valor, eh_fl=True):
 
 
 # ==========================================
-# REPRODUÇÃO DE ÁUDIO & TTS NATIVO SEGURO
+# REPRODUÇÃO DE ÁUDIO & PIPER TTS IN-PROCESS
 # ==========================================
 def ler_wav_pcm(caminho_arquivo):
     with open(caminho_arquivo, "rb") as f:
@@ -405,86 +408,63 @@ def obter_duracao_wav(nome_arquivo):
     return 6.0
 
 
-def _falar_sapi_inprocess(texto_voz):
+def _tocar_pcm_buffer(samples, sample_rate):
+    audio_ajustado = samples.astype(np.float32) * float(config_volumes["app_volume"])
+    out_dev = config_volumes["output_device"]
     try:
-        import pyttsx3
-
-        engine = pyttsx3.init("sapi5" if os.name == "nt" else None)
-        engine.setProperty(
-            "volume", max(0.0, min(1.0, float(config_volumes["app_volume"])))
-        )
-        engine.setProperty("rate", 175)
-        for v in engine.getProperty("voices"):
-            nome = (getattr(v, "name", "") or "").lower()
-            if "english" in nome or "en_" in nome or "david" in nome or "zira" in nome:
-                engine.setProperty("voice", v.id)
-                break
-        engine.say(texto_voz)
-        engine.runAndWait()
-        return True
+        sd.play(audio_ajustado, samplerate=sample_rate, device=out_dev)
+        sd.wait()
     except Exception:
-        pass
+        sd.play(audio_ajustado, samplerate=sample_rate, device=None)
+        sd.wait()
 
-    if os.name == "nt":
-        try:
-            import pythoncom
-            import win32com.client
 
-            pythoncom.CoInitialize()
-            try:
-                speaker = win32com.client.Dispatch("SAPI.SpVoice")
-                speaker.Volume = max(
-                    0, min(100, int(float(config_volumes["app_volume"]) * 80))
+def _sintetizar_piper_array(texto_voz):
+    if piper_voice is None:
+        return None, 22050
+
+    sr = getattr(getattr(piper_voice, "config", None), "sample_rate", 22050)
+    chunks = []
+    for chunk in piper_voice.synthesize(texto_voz):
+        if hasattr(chunk, "audio_float_array"):
+            chunks.append(np.asarray(chunk.audio_float_array, dtype=np.float32))
+        elif hasattr(chunk, "audio_int16_array"):
+            chunks.append(
+                np.asarray(chunk.audio_int16_array, dtype=np.float32) / 32768.0
+            )
+        elif hasattr(chunk, "audio_int16_bytes"):
+            chunks.append(
+                np.frombuffer(chunk.audio_int16_bytes, dtype=np.int16).astype(
+                    np.float32
                 )
-                speaker.Rate = 1
-                for v in speaker.GetVoices():
-                    desc = v.GetDescription().lower()
-                    if "en-" in desc or "english" in desc:
-                        speaker.Voice = v
-                        break
-                speaker.Speak(texto_voz)
-                return True
-            finally:
-                pythoncom.CoUninitialize()
-        except Exception:
-            pass
+                / 32768.0
+            )
+        elif isinstance(chunk, (bytes, bytearray)):
+            chunks.append(
+                np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
+            )
+        else:
+            chunks.append(np.asarray(chunk, dtype=np.float32))
 
-    return False
+    if not chunks:
+        return None, sr
+    return np.concatenate(chunks), sr
 
 
 def falar_tts_piper_sincrono(texto):
     with audio_lock:
         texto_voz = numero_para_fraseologia(texto)
-        if piper_voice is not None and not IS_FROZEN:
-            try:
-                chunks = [
-                    chunk.audio_float_array
-                    for chunk in piper_voice.synthesize(texto_voz)
-                ]
-                if chunks:
-                    audio_data = np.concatenate(chunks).astype(np.float32) * float(
-                        config_volumes["app_volume"]
-                    )
-                    out_dev = config_volumes["output_device"]
-                    try:
-                        sd.play(
-                            audio_data,
-                            samplerate=piper_voice.config.sample_rate,
-                            device=out_dev,
-                        )
-                        sd.wait()
-                    except Exception:
-                        sd.play(
-                            audio_data,
-                            samplerate=piper_voice.config.sample_rate,
-                            device=None,
-                        )
-                        sd.wait()
-                    return
-            except Exception:
-                pass
-
-        _falar_sapi_inprocess(texto_voz)
+        if piper_voice is None:
+            atualizar_gui_logs(
+                f"⚠️ Piper TTS indisponível ({piper_erro_init})\n", "#ffab00"
+            )
+            return
+        try:
+            audio_data, sr = _sintetizar_piper_array(texto_voz)
+            if audio_data is not None and len(audio_data) > 0:
+                _tocar_pcm_buffer(audio_data, sr)
+        except Exception as e:
+            atualizar_gui_logs(f"⚠️ Erro no Piper TTS: {e}\n", "#ff5252")
 
 
 def falar_tts_piper(texto):
@@ -504,16 +484,7 @@ def tocar_audio_sincrono(nome_arquivo):
         try:
             samples, sr, _ = ler_wav_pcm(caminho_arquivo)
             if samples is not None:
-                audio_ajustado = samples.astype(np.float32) * float(
-                    config_volumes["app_volume"]
-                )
-                out_dev = config_volumes["output_device"]
-                try:
-                    sd.play(audio_ajustado, samplerate=sr, device=out_dev)
-                    sd.wait()
-                except Exception:
-                    sd.play(audio_ajustado, samplerate=sr, device=None)
-                    sd.wait()
+                _tocar_pcm_buffer(samples, sr)
                 return True
         except Exception as e:
             atualizar_gui_logs(f"⚠️ Erro ao reproduzir áudio: {e}\n", "#ff5252")
@@ -707,33 +678,6 @@ telemetria = {
 }
 
 
-def _disparar_evento_fbw_direto(sm_inst, fbw_cache, nome_evento, valor):
-    try:
-        if nome_evento not in fbw_cache:
-            evt_id = 0x1100 + len(fbw_cache)
-            hr = sm_inst.dll.MapClientEventToSimEvent(
-                sm_inst.hSimConnect,
-                ctypes.c_ulong(evt_id),
-                nome_evento.encode("utf-8"),
-            )
-            if hr != 0:
-                return False
-            fbw_cache[nome_evento] = evt_id
-
-        evt_id = fbw_cache[nome_evento]
-        sm_inst.dll.TransmitClientEvent(
-            sm_inst.hSimConnect,
-            ctypes.c_ulong(0),
-            ctypes.c_ulong(evt_id),
-            ctypes.c_ulong(int(valor) & 0xFFFFFFFF),
-            ctypes.c_ulong(1),
-            ctypes.c_ulong(16),
-        )
-        return True
-    except Exception:
-        return False
-
-
 def monitorar_simulador():
     global sm, aq, ae
     while True:
@@ -742,22 +686,16 @@ def monitorar_simulador():
             aq = AircraftRequests(sm)
             ae = AircraftEvents(sm)
             eventos_cache = {}
-            fbw_eventos_cache = {}
             atualizar_status_sim(True)
             while True:
                 while not fila_eventos_sim.empty():
                     try:
-                        tipo, nome_evt, val = fila_eventos_sim.get_nowait()
-                        if tipo == "FBW":
-                            _disparar_evento_fbw_direto(
-                                sm, fbw_eventos_cache, nome_evt, val
-                            )
-                        else:
-                            if nome_evt not in eventos_cache:
-                                eventos_cache[nome_evt] = ae.find(nome_evt)
-                            evt_obj = eventos_cache.get(nome_evt)
-                            if evt_obj is not None:
-                                evt_obj(int(val))
+                        nome_evt, val = fila_eventos_sim.get_nowait()
+                        if nome_evt not in eventos_cache:
+                            eventos_cache[nome_evt] = ae.find(nome_evt)
+                        evt_obj = eventos_cache.get(nome_evt)
+                        if evt_obj is not None:
+                            evt_obj(int(val))
                     except queue.Empty:
                         break
                     except Exception:
@@ -1478,6 +1416,10 @@ if __name__ == "__main__":
     atualizar_gui_logs(
         "🟢 Sistema inicializado. Aguardando comandos de voz...\n", "#00e676"
     )
+    if piper_voice is None:
+        atualizar_gui_logs(
+            f"⚠️ Aviso Piper TTS: {piper_erro_init}\n", "#ffab00"
+        )
     threading.Thread(target=monitorar_simulador, daemon=True).start()
     threading.Thread(target=loop_escuta, daemon=True).start()
     root.mainloop()
