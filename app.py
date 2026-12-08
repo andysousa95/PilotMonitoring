@@ -44,6 +44,7 @@ try:
     logger.addHandler(_diag_handler)
     logger.info("=" * 72)
     logger.info("INICIALIZACAO DO COPILOTO")
+    logger.info("VERSAO FCU-2")
     logger.info("Diretorio de diagnostico: %s", base_log_dir)
     logger.info("Executavel: %s", sys.executable)
     logger.info("Arquivo-fonte: %s", os.path.abspath(__file__))
@@ -83,13 +84,12 @@ def _registrar_excecao_thread(args):
 if hasattr(threading, "excepthook"):
     threading.excepthook = _registrar_excecao_thread
 
-_fh_file = open(
-    os.path.join(base_log_dir, "fault_crash.log"),
-    "a",
-    encoding="utf-8",
-    buffering=1,
+# Crashes nativos e saidas de console vao para o proprio diagnostico.log
+_saida = next(
+    (h.stream for h in logger.handlers if isinstance(h, logging.FileHandler)), None
 )
-faulthandler.enable(file=_fh_file, all_threads=True)
+if _saida is not None:
+    faulthandler.enable(file=_saida, all_threads=True)
 
 # VARIÁVEIS GLOBAIS
 sm = None
@@ -102,12 +102,8 @@ if "DISPLAY" not in os.environ:
     os.environ["DISPLAY"] = ":0"
 
 if IS_FROZEN:
-    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
-    log_file = open(
-        os.path.join(exe_dir, "erro_log.txt"), "a", encoding="utf-8", buffering=1
-    )
-    sys.stdout = log_file
-    sys.stderr = log_file
+    # No --windowed nao existe console: evita erro quando algo usa print()
+    sys.stdout = sys.stderr = _saida or open(os.devnull, "w")
 
 try:
     from faster_whisper import WhisperModel
@@ -376,6 +372,7 @@ def extrair_numero_fcu(texto):
 def _enfileirar_acao_fbw(tipo, alvo, valor=0):
     """Enfileira ação (evento SimConnect ou LVar FBW) para rodar na thread dona do SimConnect."""
     fila_eventos_sim.put((tipo, alvo, int(valor)))
+    logger.info("Enfileirado: %s %s %s", tipo, alvo, valor)
 
 
 def setar_heading(hdg):
@@ -936,6 +933,7 @@ def tratar_comando_voz(texto):
         return
 
     atualizar_gui_logs(f"🎙️ Comandante: {texto_sem_ponto}\n", "#f1f5f9")
+    logger.info("Reconhecido: %s", texto_sem_ponto)
 
     # --- COMANDOS FCU (HEADING / SPEED / FLIGHT LEVEL / ALTITUDE) ---
     if "heading" in texto_sem_ponto or re.search(r"\bhdg\b", texto_sem_ponto):
