@@ -14,6 +14,7 @@ import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
 import numpy as np
 from SimConnect import AircraftEvents, AircraftRequests, SimConnect
+from SimConnect.EventList import Event
 import sounddevice as sd
 
 base_log_dir = (
@@ -84,7 +85,7 @@ if hasattr(threading, "excepthook"):
 
 _fh_file = open(
     os.path.join(base_log_dir, "fault_crash.log"),
-    "w",
+    "a",
     encoding="utf-8",
     buffering=1,
 )
@@ -103,7 +104,7 @@ if "DISPLAY" not in os.environ:
 if IS_FROZEN:
     exe_dir = os.path.dirname(os.path.abspath(sys.executable))
     log_file = open(
-        os.path.join(exe_dir, "erro_log.txt"), "w", encoding="utf-8", buffering=1
+        os.path.join(exe_dir, "erro_log.txt"), "a", encoding="utf-8", buffering=1
     )
     sys.stdout = log_file
     sys.stderr = log_file
@@ -388,9 +389,8 @@ def setar_heading(hdg):
 
         hdg_alvo = 360 if hdg_num == 0 else hdg_num
         # Envia tanto evento padrão quanto LVars/K-events usados pelo FlyByWire A32NX
-        _enfileirar_acao_fbw("EVENT", "HEADING_BUG_SET", hdg_alvo)
-        _enfileirar_acao_fbw("EVENT", "A32NX.FCU_HDG_SET", hdg_alvo)
-        _enfileirar_acao_fbw("LVAR", "A32NX_AUTOPILOT_HEADING_SELECTED", hdg_alvo)
+        _enfileirar_acao_fbw("EVENT", "A32NX.FCU_HDG_SET", hdg_num % 360)
+        _enfileirar_acao_fbw("EVENT", "A32NX.FCU_HDG_PULL")
         log_e_falar(f"Heading {hdg_alvo:03d} set.")
     except Exception as e:
         atualizar_gui_logs(f"❌ Erro em setar_heading: {e}\n", "#ff5252")
@@ -405,9 +405,8 @@ def setar_speed(spd):
             )
             return
 
-        _enfileirar_acao_fbw("EVENT", "AP_SPD_VAR_SET", spd_num)
         _enfileirar_acao_fbw("EVENT", "A32NX.FCU_SPD_SET", spd_num)
-        _enfileirar_acao_fbw("LVAR", "A32NX_AUTOPILOT_SPEED_SELECTED", spd_num)
+        _enfileirar_acao_fbw("EVENT", "A32NX.FCU_SPD_PULL")
         log_e_falar(f"Speed {spd_num} knots set.")
     except Exception as e:
         atualizar_gui_logs(f"❌ Erro em setar_speed: {e}\n", "#ff5252")
@@ -433,9 +432,7 @@ def setar_altitude_ou_fl(valor, eh_fl=True):
             altitude_pes = int(val_num)
             texto_fala = f"Altitude {altitude_pes} feet set."
 
-        _enfileirar_acao_fbw("EVENT", "AP_ALT_VAR_SET_ENGLISH", altitude_pes)
         _enfileirar_acao_fbw("EVENT", "A32NX.FCU_ALT_SET", altitude_pes)
-        _enfileirar_acao_fbw("LVAR", "A32NX_AUTOPILOT_ALTITUDE_SELECTED", altitude_pes)
         log_e_falar(texto_fala)
     except Exception as e:
         atualizar_gui_logs(
@@ -792,22 +789,16 @@ telemetria = {
 
 
 def _executar_acao_simconnect(aq_inst, ae_inst, eventos_cache, tipo, alvo, val):
-    if tipo == "EVENT":
-        try:
-            if alvo not in eventos_cache:
-                eventos_cache[alvo] = ae_inst.find(alvo)
-            evt_obj = eventos_cache.get(alvo)
-            if evt_obj is not None:
-                evt_obj(int(val))
-        except Exception:
-            logger.exception("Erro ao executar evento SimConnect %s com valor %s", alvo, val)
-    elif tipo == "LVAR":
-        try:
-            # pySimConnect permite ler/gravar LVars prefixadas com L: via AircraftRequests
-            lvar_key = alvo if alvo.startswith("L:") else f"L:{alvo}"
-            aq_inst.set(lvar_key, float(val))
-        except Exception:
-            logger.exception("Erro ao gravar LVar %s com valor %s", alvo, val)
+    if tipo != "EVENT":
+        return
+    try:
+        if alvo not in eventos_cache:
+            eventos_cache[alvo] = ae_inst.find(alvo) or Event(alvo.encode(), sm)
+        logger.info("Enviando %s = %s", alvo, val)
+        eventos_cache[alvo](int(val))
+        time.sleep(0.15)
+    except Exception:
+        logger.exception("Erro no evento %s", alvo)
 
 
 def monitorar_simulador():
