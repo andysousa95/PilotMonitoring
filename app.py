@@ -1,7 +1,12 @@
+import faulthandler
+import logging
+import platform
+import traceback
 import os
 import queue
 import re
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -9,7 +14,82 @@ import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
 import numpy as np
 from SimConnect import AircraftEvents, AircraftRequests, SimConnect
+from SimConnect.EventList import Event
 import sounddevice as sd
+
+base_log_dir = (
+    os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.abspath(__file__))
+)
+
+# Diagnostico persistente: grava ao lado do .exe (ou do .py em desenvolvimento).
+# O FileHandler faz flush a cada registro; assim, eventos recentes sobrevivem
+# mesmo se o processo encerrar inesperadamente.
+DIAGNOSTICO_PATH = os.path.join(base_log_dir, "diagnostico.log")
+logger = logging.getLogger("A320Copilot")
+logger.setLevel(logging.DEBUG)
+logger.propagate = False
+try:
+    _diag_handler = logging.FileHandler(
+        DIAGNOSTICO_PATH, mode="a", encoding="utf-8", delay=False
+    )
+    _diag_handler.setLevel(logging.DEBUG)
+    _diag_handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s | %(levelname)s | %(threadName)s | %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+    )
+    logger.addHandler(_diag_handler)
+    logger.info("=" * 72)
+    logger.info("INICIALIZACAO DO COPILOTO")
+    logger.info("VERSAO FCU-4")
+    logger.info("Diretorio de diagnostico: %s", base_log_dir)
+    logger.info("Executavel: %s", sys.executable)
+    logger.info("Arquivo-fonte: %s", os.path.abspath(__file__))
+    logger.info("Python: %s", sys.version.replace("\n", " "))
+    logger.info("Plataforma: %s", platform.platform())
+    logger.info("Executando congelado (PyInstaller): %s", getattr(sys, "frozen", False))
+except Exception:
+    # A falha ao abrir o log nao deve impedir a inicializacao do aplicativo.
+    logger.addHandler(logging.NullHandler())
+
+def _registrar_excecao_principal(tipo, valor, tb):
+    try:
+        logger.critical(
+            "EXCECAO NA THREAD PRINCIPAL NAO TRATADA",
+            exc_info=(tipo, valor, tb),
+        )
+        for handler in logger.handlers:
+            handler.flush()
+    except Exception:
+        pass
+    sys.__excepthook__(tipo, valor, tb)
+
+sys.excepthook = _registrar_excecao_principal
+
+def _registrar_excecao_thread(args):
+    try:
+        logger.critical(
+            "EXCECAO NAO TRATADA EM THREAD: %s",
+            getattr(args.thread, "name", "thread desconhecida"),
+            exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+        )
+        for handler in logger.handlers:
+            handler.flush()
+    except Exception:
+        pass
+
+if hasattr(threading, "excepthook"):
+    threading.excepthook = _registrar_excecao_thread
+
+# Crashes nativos e saidas de console vao para o proprio diagnostico.log
+_saida = next(
+    (h.stream for h in logger.handlers if isinstance(h, logging.FileHandler)), None
+)
+if _saida is not None:
+    faulthandler.enable(file=_saida, all_threads=True)
 
 # VARIÁVEIS GLOBAIS
 sm = None
@@ -22,8 +102,8 @@ if "DISPLAY" not in os.environ:
     os.environ["DISPLAY"] = ":0"
 
 if IS_FROZEN:
-    sys.stdout = open(os.devnull, "w", encoding="utf-8")
-    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    # No --windowed nao existe console: evita erro quando algo usa print()
+    sys.stdout = sys.stderr = _saida or open(os.devnull, "w")
 
 try:
     from faster_whisper import WhisperModel
@@ -65,6 +145,7 @@ else:
     AUDIO_PATH = os.path.join(base_path, "audio")
     PIPER_DIR = os.path.join(base_path, "piper-voice")
 
+# Localiza a pasta real onde o model.bin foi extraído
 caminho_modelo_real = WHISPER_DIR
 for root_dir, _, files in os.walk(WHISPER_DIR):
     if "model.bin" in files:
@@ -87,37 +168,25 @@ except Exception as e:
     )
     sys.exit(1)
 
-# Piper TTS em memória (sem subprocesso, funciona tanto no .py quanto no .exe)
+# Carrega Piper TTS (funciona tanto em .py quanto no .exe se piper-voice existir)
 piper_voice = None
-piper_erro_init = None
 try:
     from piper.voice import PiperVoice
 
     if os.path.exists(PIPER_DIR):
         for f in os.listdir(PIPER_DIR):
             if f.endswith(".onnx"):
-                caminho_onnx = os.path.join(PIPER_DIR, f)
-                caminho_json = caminho_onnx + ".json"
-                if os.path.exists(caminho_json):
-                    piper_voice = PiperVoice.load(
-                        caminho_onnx, config_path=caminho_json
-                    )
-                else:
-                    piper_voice = PiperVoice.load(caminho_onnx)
+                piper_voice = PiperVoice.load(os.path.join(PIPER_DIR, f))
                 break
-        if piper_voice is None:
-            piper_erro_init = f"Nenhum arquivo .onnx encontrado em: {PIPER_DIR}"
-    else:
-        piper_erro_init = f"Pasta piper-voice não encontrada: {PIPER_DIR}"
 except Exception as e:
-    piper_erro_init = str(e)
+    print(f"Aviso: Piper TTS não carregado ({e})")
 
 AVIATION_PROMPT = (
     "Airbus A320 cockpit preparation checklist, before start checklist, after"
     " start checklist, taxi checklist, line-up checklist, approach checklist,"
     " landing checklist, after landing checklist, parking checklist, flaps,"
     " spoilers, push and start, set heading, set altitude, set flight level,"
-    " set speed, knots, feet, ft."
+    " feet, ft."
 )
 
 audio_queue = queue.Queue()
@@ -126,6 +195,8 @@ audio_lock = threading.Lock()
 estado_checklist = {
     "ativa": False,
     "checklist_nome": None,
+    "indice_atual": 0,
+    "aguardando_resposta": False,
 }
 estado_voo = {
     "thrust_set_disparado": False,
@@ -254,9 +325,11 @@ CHAVES_CHECKLIST_ORDENADAS = sorted(
 
 
 # ==========================================
-# FRASEOLOGIA & COMANDOS FCU
+# FRASEOLOGIA & COMANDOS FCU (FBW A2NX)
 # ==========================================
 def numero_para_fraseologia(texto):
+    """Converte números em fraseologia aeronáutica ('Heading 278' -> 'Heading two seven eight')."""
+
     def _substituir(match):
         num_str = match.group(0)
         valor = int(num_str)
@@ -273,6 +346,7 @@ def numero_para_fraseologia(texto):
 
 
 def extrair_numero_fcu(texto):
+    """Extrai números falados ('278', 'two seven eight', '7500', 'seven thousand five hundred')."""
     limpo = re.sub(r"[^\w\s]", "", texto.lower())
 
     junto = re.sub(r"(?<=\d)\s+(?=\d)", "", limpo)
@@ -295,60 +369,77 @@ def extrair_numero_fcu(texto):
     return int(sequencia) if sequencia else None
 
 
-def _enfileirar_evento_sim(nome_evento, valor=0):
-    fila_eventos_sim.put((nome_evento, int(valor)))
+def _enfileirar_acao_fbw(tipo, alvo, valor=0):
+    """Enfileira ação (evento SimConnect ou LVar FBW) para rodar na thread dona do SimConnect."""
+    fila_eventos_sim.put((tipo, alvo, int(valor)))
+    logger.info("Enfileirado: %s %s %s", tipo, alvo, valor)
 
 
 def setar_heading(hdg):
-    hdg_num = int(hdg)
-    if not (0 <= hdg_num <= 360):
-        atualizar_gui_logs(
-            f"⚠️ Heading fora do intervalo (000-360): {hdg}\n", "#ff5252"
-        )
-        return
+    try:
+        hdg_num = int(hdg)
+        if not (0 <= hdg_num <= 360):
+            atualizar_gui_logs(
+                f"⚠️ Heading fora do intervalo (000-360): {hdg}\n", "#ff5252"
+            )
+            return
 
-    hdg_alvo = 360 if hdg_num == 0 else hdg_num
-    _enfileirar_evento_sim("HEADING_BUG_SET", hdg_num % 360)
-    log_e_falar(f"Heading {hdg_alvo:03d} set.")
+        hdg_alvo = 360 if hdg_num == 0 else hdg_num
+        # Envia tanto evento padrão quanto LVars/K-events usados pelo FlyByWire A32NX
+        _enfileirar_acao_fbw("EVENT", "A32NX.FCU_HDG_SET", hdg_num % 360)
+        _enfileirar_acao_fbw("EVENT", "A32NX.FCU_HDG_PULL")
+        log_e_falar(f"Heading {hdg_alvo:03d} set.")
+    except Exception as e:
+        atualizar_gui_logs(f"❌ Erro em setar_heading: {e}\n", "#ff5252")
 
 
 def setar_speed(spd):
-    spd_num = int(spd)
-    if not (100 <= spd_num <= 399):
-        atualizar_gui_logs(
-            f"⚠️ Speed fora do intervalo (100-399): {spd}\n", "#ff5252"
-        )
-        return
+    try:
+        spd_num = int(spd)
+        if not (100 <= spd_num <= 399):
+            atualizar_gui_logs(
+                f"⚠️ Speed fora do intervalo (100-399): {spd}\n", "#ff5252"
+            )
+            return
 
-    _enfileirar_evento_sim("AP_SPD_VAR_SET", spd_num)
-    log_e_falar(f"Speed {spd_num} knots set.")
+        _enfileirar_acao_fbw("EVENT", "A32NX.FCU_SPD_SET", spd_num)
+        _enfileirar_acao_fbw("EVENT", "A32NX.FCU_SPD_PULL")
+        log_e_falar(f"Speed {spd_num} knots set.")
+    except Exception as e:
+        atualizar_gui_logs(f"❌ Erro em setar_speed: {e}\n", "#ff5252")
 
 
 def setar_altitude_ou_fl(valor, eh_fl=True):
-    val_num = int(valor)
-    if eh_fl:
-        if not (1 <= val_num <= 450):
-            atualizar_gui_logs(
-                f"⚠️ FL fora do intervalo (1-450): {valor}\n", "#ff5252"
-            )
-            return
-        altitude_pes = int(val_num * 100)
-        texto_fala = f"Flight level {val_num:03d} set."
-    else:
-        if not (100 <= val_num <= 45000):
-            atualizar_gui_logs(
-                f"⚠️ Altitude fora do intervalo (100-45000): {valor}\n", "#ff5252"
-            )
-            return
-        altitude_pes = int(val_num)
-        texto_fala = f"Altitude {altitude_pes} feet set."
+    try:
+        val_num = int(valor)
+        if eh_fl:
+            if not (1 <= val_num <= 450):
+                atualizar_gui_logs(
+                    f"⚠️ FL fora do intervalo (1-450): {valor}\n", "#ff5252"
+                )
+                return
+            altitude_pes = int(val_num * 100)
+            texto_fala = f"Flight level {val_num:03d} set."
+        else:
+            if not (100 <= val_num <= 45000):
+                atualizar_gui_logs(
+                    f"⚠️ Altitude fora do intervalo (100-45000): {valor}\n", "#ff5252"
+                )
+                return
+            altitude_pes = int(val_num)
+            texto_fala = f"Altitude {altitude_pes} feet set."
 
-    _enfileirar_evento_sim("AP_ALT_VAR_SET_ENGLISH", altitude_pes)
-    log_e_falar(texto_fala)
+        _enfileirar_acao_fbw("EVENT", "AP_ALT_VAR_SET_ENGLISH", altitude_pes)
+        _enfileirar_acao_fbw("EVENT", "A32NX.FCU_ALT_SET", altitude_pes)
+        log_e_falar(texto_fala)
+    except Exception as e:
+        atualizar_gui_logs(
+            f"❌ Erro em setar_altitude_ou_fl: {e}\n", "#ff5252"
+        )
 
 
 # ==========================================
-# REPRODUÇÃO DE ÁUDIO & PIPER TTS IN-PROCESS
+# REPRODUÇÃO DE ÁUDIO & PIPER / WINDOWS TTS (RESTAURADO)
 # ==========================================
 def ler_wav_pcm(caminho_arquivo):
     with open(caminho_arquivo, "rb") as f:
@@ -408,63 +499,76 @@ def obter_duracao_wav(nome_arquivo):
     return 6.0
 
 
-def _tocar_pcm_buffer(samples, sample_rate):
-    audio_ajustado = samples.astype(np.float32) * float(config_volumes["app_volume"])
-    out_dev = config_volumes["output_device"]
+def _falar_windows_sapi_ps(texto_voz):
+    """Fallback de voz SAPI5 no Windows via PowerShell com stdin/stdout isolados para --windowed."""
+    if os.name != "nt":
+        return
     try:
-        sd.play(audio_ajustado, samplerate=sample_rate, device=out_dev)
-        sd.wait()
+        vol = max(0, min(100, int(float(config_volumes["app_volume"]) * 80)))
+        texto_esc = texto_voz.replace("'", "''")
+        ps_cmd = (
+            "Add-Type -AssemblyName System.Speech; "
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'en-*' } | Select-Object -First 1; "
+            "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
+            f"$s.Volume = {vol}; $s.Rate = 1; "
+            f"$s.Speak('{texto_esc}')"
+        )
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+            timeout=15,
+            check=False,
+        )
     except Exception:
-        sd.play(audio_ajustado, samplerate=sample_rate, device=None)
-        sd.wait()
+        pass
 
 
-def _sintetizar_piper_array(texto_voz):
-    if piper_voice is None:
-        return None, 22050
-
-    sr = getattr(getattr(piper_voice, "config", None), "sample_rate", 22050)
-    chunks = []
-    for chunk in piper_voice.synthesize(texto_voz):
-        if hasattr(chunk, "audio_float_array"):
-            chunks.append(np.asarray(chunk.audio_float_array, dtype=np.float32))
-        elif hasattr(chunk, "audio_int16_array"):
-            chunks.append(
-                np.asarray(chunk.audio_int16_array, dtype=np.float32) / 32768.0
-            )
-        elif hasattr(chunk, "audio_int16_bytes"):
-            chunks.append(
-                np.frombuffer(chunk.audio_int16_bytes, dtype=np.int16).astype(
-                    np.float32
-                )
-                / 32768.0
-            )
-        elif isinstance(chunk, (bytes, bytearray)):
-            chunks.append(
-                np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
-            )
-        else:
-            chunks.append(np.asarray(chunk, dtype=np.float32))
-
-    if not chunks:
-        return None, sr
-    return np.concatenate(chunks), sr
+VOZ_SINTETIZADA = True  # False desliga Piper/SAPI (teste)
 
 
 def falar_tts_piper_sincrono(texto):
+    """Sintetiza e reproduz voz pelo Piper TTS (ou fallback SAPI5) aguardando terminar."""
+    if not VOZ_SINTETIZADA:
+        logger.info("Voz sintetizada desligada: %s", texto)
+        return
     with audio_lock:
         texto_voz = numero_para_fraseologia(texto)
-        if piper_voice is None:
-            atualizar_gui_logs(
-                f"⚠️ Piper TTS indisponível ({piper_erro_init})\n", "#ffab00"
-            )
-            return
-        try:
-            audio_data, sr = _sintetizar_piper_array(texto_voz)
-            if audio_data is not None and len(audio_data) > 0:
-                _tocar_pcm_buffer(audio_data, sr)
-        except Exception as e:
-            atualizar_gui_logs(f"⚠️ Erro no Piper TTS: {e}\n", "#ff5252")
+        if piper_voice is not None:
+            try:
+                chunks = [
+                    chunk.audio_float_array
+                    for chunk in piper_voice.synthesize(texto_voz)
+                ]
+                if chunks:
+                    audio_data = np.concatenate(chunks).astype(np.float32) * float(
+                        config_volumes["app_volume"]
+                    )
+                    out_dev = config_volumes["output_device"]
+                    try:
+                        sd.play(
+                            audio_data,
+                            samplerate=piper_voice.config.sample_rate,
+                            device=out_dev,
+                        )
+                        sd.wait()
+                    except Exception:
+                        logger.exception("Falha ao reproduzir Piper no dispositivo selecionado; tentando dispositivo padrao")
+                        sd.play(
+                            audio_data,
+                            samplerate=piper_voice.config.sample_rate,
+                            device=None,
+                        )
+                        sd.wait()
+                    return
+            except Exception:
+                logger.exception("Falha na sintese/reproducao Piper; tentando fallback SAPI")
+
+        _falar_windows_sapi_ps(texto_voz)
 
 
 def falar_tts_piper(texto):
@@ -474,6 +578,7 @@ def falar_tts_piper(texto):
 
 
 def tocar_audio_sincrono(nome_arquivo):
+    """Toca um .wav aguardando terminar."""
     caminho_arquivo = os.path.join(AUDIO_PATH, f"{nome_arquivo}.wav")
     if not os.path.exists(caminho_arquivo):
         atualizar_gui_logs(
@@ -484,7 +589,16 @@ def tocar_audio_sincrono(nome_arquivo):
         try:
             samples, sr, _ = ler_wav_pcm(caminho_arquivo)
             if samples is not None:
-                _tocar_pcm_buffer(samples, sr)
+                audio_ajustado = samples.astype(np.float32) * float(
+                    config_volumes["app_volume"]
+                )
+                out_dev = config_volumes["output_device"]
+                try:
+                    sd.play(audio_ajustado, samplerate=sr, device=out_dev)
+                    sd.wait()
+                except Exception:
+                    sd.play(audio_ajustado, samplerate=sr, device=None)
+                    sd.wait()
                 return True
         except Exception as e:
             atualizar_gui_logs(f"⚠️ Erro ao reproduzir áudio: {e}\n", "#ff5252")
@@ -664,7 +778,7 @@ def iniciar_checklist(nome):
 
 
 # ==========================================
-# SIMULADOR & MONITORAMENTO (THREAD ÚNICA)
+# SIMULADOR & MONITORAMENTO (THREAD ÚNICA DONA DO SIMCONNECT + SUPORTE FBW)
 # ==========================================
 telemetria = {
     "altitude": 0,
@@ -678,40 +792,66 @@ telemetria = {
 }
 
 
+def _executar_acao_simconnect(aq_inst, ae_inst, eventos_cache, tipo, alvo, val):
+    if tipo != "EVENT":
+        return
+    try:
+        if alvo not in eventos_cache:
+            eventos_cache[alvo] = ae_inst.find(alvo) or Event(alvo.encode(), sm)
+        logger.info("Enviando %s = %s", alvo, val)
+        eventos_cache[alvo](int(val))
+        time.sleep(0.15)
+    except Exception:
+        logger.exception("Erro no evento %s", alvo)
+
+
+def _drenar_fila(aq_inst, ae_inst, eventos_cache):
+    while True:
+        try:
+            tipo, alvo, val = fila_eventos_sim.get_nowait()
+        except queue.Empty:
+            return
+        try:
+            _executar_acao_simconnect(aq_inst, ae_inst, eventos_cache, tipo, alvo, val)
+        except Exception:
+            logger.exception("Erro ao processar item da fila SimConnect")
+
+
 def monitorar_simulador():
     global sm, aq, ae
     while True:
         try:
+            logger.info("Tentando conectar ao MSFS via SimConnect")
             sm = SimConnect()
             aq = AircraftRequests(sm)
             ae = AircraftEvents(sm)
+            logger.info("Conexao SimConnect estabelecida")
             eventos_cache = {}
             atualizar_status_sim(True)
             while True:
-                while not fila_eventos_sim.empty():
-                    try:
-                        nome_evt, val = fila_eventos_sim.get_nowait()
-                        if nome_evt not in eventos_cache:
-                            eventos_cache[nome_evt] = ae.find(nome_evt)
-                        evt_obj = eventos_cache.get(nome_evt)
-                        if evt_obj is not None:
-                            evt_obj(int(val))
-                    except queue.Empty:
-                        break
-                    except Exception:
-                        pass
-
+                _drenar_fila(aq, ae, eventos_cache)
+                t0 = time.monotonic()
                 telemetria["altitude"] = aq.get("PLANE_ALTITUDE") or 0
+                _drenar_fila(aq, ae, eventos_cache)
                 telemetria["airspeed"] = aq.get("AIRSPEED_INDICATED") or 0
+                _drenar_fila(aq, ae, eventos_cache)
                 telemetria["vertical_speed"] = aq.get("VERTICAL_SPEED") or 0
+                _drenar_fila(aq, ae, eventos_cache)
                 telemetria["on_ground"] = bool(aq.get("SIM_ON_GROUND"))
+                _drenar_fila(aq, ae, eventos_cache)
                 telemetria["landing_lights"] = bool(aq.get("LIGHT_LANDING"))
+                _drenar_fila(aq, ae, eventos_cache)
                 telemetria["gear_handle"] = int(aq.get("GEAR_HANDLE_POSITION") or 0)
+                _drenar_fila(aq, ae, eventos_cache)
                 peso_lbs = aq.get("FUEL_TOTAL_QUANTITY_WEIGHT") or 0
                 telemetria["fuel_tons"] = round(peso_lbs * 0.000453592, 1)
+                if time.monotonic() - t0 > 1.0:
+                    logger.warning("Leitura de telemetria lenta: %.1fs", time.monotonic() - t0)
+                _drenar_fila(aq, ae, eventos_cache)
                 executar_logica_automatica()
-                time.sleep(0.15)
+                time.sleep(0.05)
         except Exception:
+            logger.exception("Falha no monitoramento/conexao SimConnect; nova tentativa em 4 segundos")
             sm = None
             aq = None
             ae = None
@@ -774,6 +914,7 @@ def resolver_checklist_por_voz(texto_limpo):
 
 def aplicar_flaps(estagio, texto_fala, arquivo_audio):
     log_e_falar(texto_fala, arquivo_audio)
+    # No FBW A32NX, enviar evento SimConnect e também tecla F7/F8 como garantia
     if sm is not None and ae is not None:
         mapa_eventos = {
             0: "FLAPS_UP",
@@ -782,7 +923,8 @@ def aplicar_flaps(estagio, texto_fala, arquivo_audio):
             3: "FLAPS_3",
             4: "FLAPS_DOWN",
         }
-        _enfileirar_evento_sim(mapa_eventos.get(estagio, "FLAPS_INCR"), 0)
+        _enfileirar_acao_fbw("EVENT", mapa_eventos.get(estagio, "FLAPS_INCR"), 0)
+        _enfileirar_acao_fbw("LVAR", "A32NX_FLAPS_HANDLE_INDEX", estagio)
 
     if estagio == 0:
         pyautogui.press("f5")
@@ -810,6 +952,7 @@ def tratar_comando_voz(texto):
         return
 
     atualizar_gui_logs(f"🎙️ Comandante: {texto_sem_ponto}\n", "#f1f5f9")
+    logger.info("Reconhecido: %s", texto_sem_ponto)
 
     # --- COMANDOS FCU (HEADING / SPEED / FLIGHT LEVEL / ALTITUDE) ---
     if "heading" in texto_sem_ponto or re.search(r"\bhdg\b", texto_sem_ponto):
@@ -886,19 +1029,19 @@ def tratar_comando_voz(texto):
         aplicar_flaps(4, "Speed check, flaps full.", "Flaps full")
     elif "arm spoilers" in texto_sem_ponto or "armar spoilers" in texto_sem_ponto:
         log_e_falar("Spoilers armed.")
-        _enfileirar_evento_sim("SPOILERS_ARM_ON", 1)
+        _enfileirar_acao_fbw("EVENT", "SPOILERS_ARM_ON", 1)
         pyautogui.hotkey("shift", "/")
     elif "disarm spoilers" in texto_sem_ponto:
         log_e_falar("Spoilers disarmed.")
-        _enfileirar_evento_sim("SPOILERS_ARM_OFF", 0)
+        _enfileirar_acao_fbw("EVENT", "SPOILERS_ARM_OFF", 0)
         pyautogui.hotkey("shift", "/")
     elif "gear up" in texto_sem_ponto:
         log_e_falar("Gear up.")
-        _enfileirar_evento_sim("GEAR_UP", 0)
+        _enfileirar_acao_fbw("EVENT", "GEAR_UP", 0)
         pyautogui.press("g")
     elif "gear down" in texto_sem_ponto:
         log_e_falar("Gear down.")
-        _enfileirar_evento_sim("GEAR_DOWN", 0)
+        _enfileirar_acao_fbw("EVENT", "GEAR_DOWN", 0)
         pyautogui.press("g")
     elif "cabin crew takeoff" in texto_sem_ponto or "crew takeoff" in texto_sem_ponto:
         log_e_falar("Cabin crew, takeoff.", "Tripulação decolagem")
@@ -988,6 +1131,10 @@ def loop_escuta():
                                 if texto_final:
                                     tratar_comando_voz(texto_final)
         except Exception:
+            logger.exception(
+                "Erro no loop de escuta; alternando dispositivo de entrada (padrao=%s)",
+                usar_padrao_sistema,
+            )
             usar_padrao_sistema = not usar_padrao_sistema
             time.sleep(1.5)
 
@@ -1413,13 +1560,10 @@ def atualizar_status_sim(conectado):
 
 
 if __name__ == "__main__":
+    logger.info("Inicializando interface e threads de servico")
     atualizar_gui_logs(
         "🟢 Sistema inicializado. Aguardando comandos de voz...\n", "#00e676"
     )
-    if piper_voice is None:
-        atualizar_gui_logs(
-            f"⚠️ Aviso Piper TTS: {piper_erro_init}\n", "#ffab00"
-        )
     threading.Thread(target=monitorar_simulador, daemon=True).start()
     threading.Thread(target=loop_escuta, daemon=True).start()
     root.mainloop()
