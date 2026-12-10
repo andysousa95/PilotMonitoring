@@ -1,4 +1,4 @@
-name: Build Pilot Monitoring FBW A2NX EXE
+name: Build Pilot Monitoring FBW A2NX ONEDIR
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-windows:
+  build-windows-onedir:
     runs-on: windows-latest
 
     steps:
@@ -37,7 +37,7 @@ jobs:
             }
           }
 
-      - name: Baixar modelo de voz Piper TTS e binário piper.exe
+      - name: Baixar modelo de voz Piper TTS (en_GB-alba-medium)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path piper-voice | Out-Null
@@ -49,35 +49,36 @@ jobs:
             throw "Modelo ONNX do Piper invalido ou incompleto"
           }
 
-          $piperZip = "piper-voice/piper_win.zip"
-          curl.exe -fSL "https://github.com/rhasspy/piper/releases/latest/download/piper_windows_amd64.zip" -o $piperZip
-          Expand-Archive -Path $piperZip -DestinationPath "piper-voice" -Force
-          Remove-Item $piperZip -Force
-          if (-not (Test-Path "piper-voice/piper/piper.exe")) {
-            throw "piper.exe nao encontrado apos extracao"
-          }
-
       - name: Garantir pasta audio no workspace
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path audio | Out-Null
 
-      - name: Empacotar executável com PyInstaller
+      - name: Empacotar pasta (onedir) com PyInstaller
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --onefile --windowed --name "Pilot Monitoring FBW A2NX" `
+          python -m PyInstaller --noconfirm --onedir --windowed --name "Pilot Monitoring FBW A2NX" `
             --add-data "whisper-model;whisper-model" `
             --add-data "audio;audio" `
             --add-data "piper-voice;piper-voice" `
             --collect-all faster_whisper `
+            --collect-all piper `
+            --collect-data piper `
+            --collect-binaries piper `
             --collect-all onnxruntime `
             --collect-all SimConnect `
+            --hidden-import "piper.espeakbridge" `
             --hidden-import "sounddevice" `
             --hidden-import "pyautogui" `
             app.py
 
-      - name: Publicar artefato do executável
+      - name: Compactar pasta dist em ZIP para artifact
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/Pilot Monitoring FBW A2NX/*" -DestinationPath "dist/Pilot-Monitoring-FBW-A2NX-onedir.zip" -Force
+
+      - name: Publicar artefato ZIP do onedir
         uses: actions/upload-artifact@v4
         with:
-          name: Pilot-Monitoring-FBW-A2NX
-          path: "dist/Pilot Monitoring FBW A2NX.exe"
+          name: Pilot-Monitoring-FBW-A2NX-onedir
+          path: "dist/Pilot-Monitoring-FBW-A2NX-onedir.zip"
