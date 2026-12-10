@@ -19,6 +19,7 @@ jobs:
           python-version: '3.11'
 
       - name: Instalar dependências
+        shell: pwsh
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
@@ -36,7 +37,7 @@ jobs:
             }
           }
 
-      - name: Baixar modelo de voz Piper TTS (Feminina - en_GB-alba-medium)
+      - name: Baixar modelo de voz Piper TTS e binário piper.exe
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path piper-voice | Out-Null
@@ -46,6 +47,14 @@ jobs:
           curl.exe -fSL "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alba/medium/en_GB-alba-medium.onnx.json" -o $json
           if (-not (Test-Path $onnx) -or (Get-Item $onnx).Length -lt 1000000) {
             throw "Modelo ONNX do Piper invalido ou incompleto"
+          }
+
+          $piperZip = "piper-voice/piper_win.zip"
+          curl.exe -fSL "https://github.com/rhasspy/piper/releases/latest/download/piper_windows_amd64.zip" -o $piperZip
+          Expand-Archive -Path $piperZip -DestinationPath "piper-voice" -Force
+          Remove-Item $piperZip -Force
+          if (-not (Test-Path "piper-voice/piper/piper.exe")) {
+            throw "piper.exe nao encontrado apos extracao"
           }
 
       - name: Garantir pasta audio no workspace
@@ -61,12 +70,8 @@ jobs:
             --add-data "audio;audio" `
             --add-data "piper-voice;piper-voice" `
             --collect-all faster_whisper `
-            --collect-all piper `
-            --collect-data piper `
-            --collect-binaries piper `
             --collect-all onnxruntime `
             --collect-all SimConnect `
-            --hidden-import "piper.espeakbridge" `
             --hidden-import "sounddevice" `
             --hidden-import "pyautogui" `
             app.py

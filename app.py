@@ -41,7 +41,7 @@ try:
     logger.addHandler(_diag_handler)
     logger.info("=" * 72)
     logger.info("INICIALIZACAO DO COPILOTO")
-    logger.info("VERSAO FCU-6 (PIPER + ALIASES FLAPS)")
+    logger.info("VERSAO FCU-7 (OPCAO 1 - PIPER.EXE SUBPROCESSO)")
     logger.info("Diretorio de diagnostico: %s", base_log_dir)
     logger.info("Executavel: %s", sys.executable)
     logger.info("Arquivo-fonte: %s", os.path.abspath(__file__))
@@ -167,27 +167,72 @@ except Exception as e:
     )
     sys.exit(1)
 
-# Carrega Piper TTS (funciona tanto em .py quanto no .exe quando piper-voice esta disponivel)
-piper_voice = None
-try:
-    from piper.voice import PiperVoice
+# Localiza binário oficial piper.exe e modelo .onnx para execução isolada via subprocesso
+PIPER_EXE_PATH = None
+PIPER_MODEL_PATH = None
+PIPER_CONFIG_PATH = None
+PIPER_SAMPLE_RATE = 22050
 
-    logger.info("Verificando diretorio Piper: %s (existe=%s)", PIPER_DIR, os.path.exists(PIPER_DIR))
+try:
+    candidatos_dir = [
+        PIPER_DIR,
+        os.path.join(PIPER_DIR, "piper"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "piper"),
+    ]
+    if IS_FROZEN:
+        meipass_ref = getattr(
+            sys, "_MEIPASS", os.path.dirname(os.path.abspath(sys.executable))
+        )
+        exe_ref = os.path.dirname(os.path.abspath(sys.executable))
+        candidatos_dir.extend([
+            os.path.join(meipass_ref, "piper"),
+            os.path.join(meipass_ref, "piper-voice", "piper"),
+            os.path.join(exe_ref, "piper"),
+            os.path.join(exe_ref, "piper-voice", "piper"),
+        ])
+
+    for pasta in candidatos_dir:
+        if not pasta or not os.path.exists(pasta):
+            continue
+        for raiz, _, arquivos in os.walk(pasta):
+            if "piper.exe" in [a.lower() for a in arquivos] and PIPER_EXE_PATH is None:
+                for a in arquivos:
+                    if a.lower() == "piper.exe":
+                        PIPER_EXE_PATH = os.path.join(raiz, a)
+                        break
+
     if os.path.exists(PIPER_DIR):
-        for f in sorted(os.listdir(PIPER_DIR)):
-            if f.endswith(".onnx"):
-                caminho_onnx = os.path.join(PIPER_DIR, f)
-                caminho_json = caminho_onnx + ".json"
-                if os.path.exists(caminho_json):
-                    piper_voice = PiperVoice.load(
-                        caminho_onnx, config_path=caminho_json
-                    )
-                else:
-                    piper_voice = PiperVoice.load(caminho_onnx)
-                logger.info("Piper TTS carregado com sucesso: %s", caminho_onnx)
+        for raiz, _, arquivos in os.walk(PIPER_DIR):
+            for f in sorted(arquivos):
+                if f.endswith(".onnx"):
+                    PIPER_MODEL_PATH = os.path.join(raiz, f)
+                    cfg = PIPER_MODEL_PATH + ".json"
+                    if os.path.exists(cfg):
+                        PIPER_CONFIG_PATH = cfg
+                        try:
+                            import json
+                            with open(cfg, "r", encoding="utf-8") as fp_cfg:
+                                dados_cfg = json.load(fp_cfg)
+                            sr_cfg = (
+                                dados_cfg.get("audio", {}).get("sample_rate")
+                                or dados_cfg.get("sample_rate")
+                            )
+                            if sr_cfg:
+                                PIPER_SAMPLE_RATE = int(sr_cfg)
+                        except Exception:
+                            pass
+                    break
+            if PIPER_MODEL_PATH:
                 break
+
+    logger.info(
+        "Piper subprocesso config -> exe=%s | model=%s | sr=%s",
+        PIPER_EXE_PATH,
+        PIPER_MODEL_PATH,
+        PIPER_SAMPLE_RATE,
+    )
 except Exception as e:
-    logger.warning("Aviso: Piper TTS não carregado (%s); usando fallback se necessario", e)
+    logger.warning("Aviso ao localizar Piper subprocesso: %s", e)
 
 AVIATION_PROMPT = (
     "Airbus A320 cockpit preparation checklist, before start checklist, after"
@@ -538,46 +583,77 @@ def _falar_windows_sapi_ps(texto_voz):
 VOZ_SINTETIZADA = True
 
 
+def _sintetizar_piper_subprocesso_pcm(texto_voz):
+    """Chama piper.exe em subprocesso isolado retornando (array_float32, sample_rate)."""
+    if not PIPER_EXE_PATH or not PIPER_MODEL_PATH:
+        return None, PIPER_SAMPLE_RATE
+    if not os.path.exists(PIPER_EXE_PATH) or not os.path.exists(PIPER_MODEL_PATH):
+        return None, PIPER_SAMPLE_RATE
+
+    cmd = [
+        PIPER_EXE_PATH,
+        "--model",
+        PIPER_MODEL_PATH,
+        "--output_raw",
+    ]
+    if PIPER_CONFIG_PATH and os.path.exists(PIPER_CONFIG_PATH):
+        cmd.extend(["--config", PIPER_CONFIG_PATH])
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    proc = subprocess.run(
+        cmd,
+        input=(texto_voz.strip() + "\n").encode("utf-8"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=creationflags,
+        timeout=20,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        err_txt = (proc.stderr or b"").decode("utf-8", errors="ignore").strip()
+        logger.warning(
+            "piper.exe retornou codigo=%s | stderr=%s",
+            proc.returncode,
+            err_txt[:300],
+        )
+        return None, PIPER_SAMPLE_RATE
+
+    pcm_i16 = np.frombuffer(proc.stdout, dtype=np.int16)
+    if pcm_i16.size == 0:
+        return None, PIPER_SAMPLE_RATE
+
+    samples = pcm_i16.astype(np.float32) / 32768.0
+    return samples, PIPER_SAMPLE_RATE
+
+
 def falar_tts_piper_sincrono(texto):
-    """Sintetiza e reproduz voz pelo Piper TTS (ou fallback SAPI5) aguardando terminar."""
+    """Sintetiza e reproduz voz pelo piper.exe isolado (ou fallback SAPI5) aguardando terminar."""
     if not VOZ_SINTETIZADA:
         logger.info("Voz sintetizada desligada: %s", texto)
         return
     with audio_lock:
         texto_voz = numero_para_fraseologia(texto)
-        if piper_voice is not None:
-            try:
-                chunks = [
-                    chunk.audio_float_array
-                    for chunk in piper_voice.synthesize(texto_voz)
-                ]
-                if chunks:
-                    audio_data = np.concatenate(chunks).astype(np.float32) * float(
-                        config_volumes["app_volume"]
-                    )
-                    out_dev = config_volumes["output_device"]
-                    try:
-                        sd.play(
-                            audio_data,
-                            samplerate=piper_voice.config.sample_rate,
-                            device=out_dev,
-                        )
-                        sd.wait()
-                    except Exception:
-                        logger.exception(
-                            "Falha ao reproduzir Piper no dispositivo selecionado; tentando dispositivo padrao"
-                        )
-                        sd.play(
-                            audio_data,
-                            samplerate=piper_voice.config.sample_rate,
-                            device=None,
-                        )
-                        sd.wait()
-                    return
-            except Exception:
-                logger.exception(
-                    "Falha na sintese/reproducao Piper; tentando fallback SAPI"
+        try:
+            samples, sr = _sintetizar_piper_subprocesso_pcm(texto_voz)
+            if samples is not None and len(samples) > 0:
+                audio_data = samples.astype(np.float32) * float(
+                    config_volumes["app_volume"]
                 )
+                out_dev = config_volumes["output_device"]
+                try:
+                    sd.play(audio_data, samplerate=sr, device=out_dev)
+                    sd.wait()
+                except Exception:
+                    logger.exception(
+                        "Falha ao reproduzir Piper no dispositivo selecionado; tentando dispositivo padrao"
+                    )
+                    sd.play(audio_data, samplerate=sr, device=None)
+                    sd.wait()
+                return
+        except Exception:
+            logger.exception(
+                "Falha na sintese/reproducao via piper.exe; tentando fallback SAPI"
+            )
 
         _falar_windows_sapi_ps(texto_voz)
 
