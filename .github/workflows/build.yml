@@ -25,20 +25,36 @@ jobs:
           python -m pip install pyinstaller
 
       - name: Baixar modelo Faster-Whisper (base.en)
+        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path whisper-model
-          curl.exe -L "https://huggingface.co/Systran/faster-whisper-base.en/resolve/main/config.json" -o "whisper-model/config.json"
-          curl.exe -L "https://huggingface.co/Systran/faster-whisper-base.en/resolve/main/model.bin" -o "whisper-model/model.bin"
-          curl.exe -L "https://huggingface.co/Systran/faster-whisper-base.en/resolve/main/tokenizer.json" -o "whisper-model/tokenizer.json"
-          curl.exe -L "https://huggingface.co/Systran/faster-whisper-base.en/resolve/main/vocabulary.txt" -o "whisper-model/vocabulary.txt"
+          New-Item -ItemType Directory -Force -Path whisper-model | Out-Null
+          $files = @("config.json", "model.bin", "tokenizer.json", "vocabulary.txt")
+          foreach ($f in $files) {
+            curl.exe -fSL "https://huggingface.co/Systran/faster-whisper-base.en/resolve/main/$f" -o "whisper-model/$f"
+            if (-not (Test-Path "whisper-model/$f") -or (Get-Item "whisper-model/$f").Length -lt 100) {
+              throw "Falha ao baixar whisper-model/$f"
+            }
+          }
 
       - name: Baixar modelo de voz Piper TTS (Feminina - en_GB-alba-medium)
+        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path piper-voice
-          curl.exe -L "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alba/medium/en_GB-alba-medium.onnx" -o "piper-voice/en_GB-alba-medium.onnx"
-          curl.exe -L "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alba/medium/en_GB-alba-medium.onnx.json" -o "piper-voice/en_GB-alba-medium.onnx.json"
+          New-Item -ItemType Directory -Force -Path piper-voice | Out-Null
+          $onnx = "piper-voice/en_GB-alba-medium.onnx"
+          $json = "piper-voice/en_GB-alba-medium.onnx.json"
+          curl.exe -fSL "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alba/medium/en_GB-alba-medium.onnx" -o $onnx
+          curl.exe -fSL "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alba/medium/en_GB-alba-medium.onnx.json" -o $json
+          if (-not (Test-Path $onnx) -or (Get-Item $onnx).Length -lt 1000000) {
+            throw "Modelo ONNX do Piper invalido ou incompleto"
+          }
+
+      - name: Garantir pasta audio no workspace
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path audio | Out-Null
 
       - name: Empacotar executável com PyInstaller
+        shell: pwsh
         run: |
           python -m PyInstaller --noconfirm --onefile --windowed --name "Pilot Monitoring FBW A2NX" `
             --add-data "whisper-model;whisper-model" `
@@ -46,6 +62,7 @@ jobs:
             --add-data "piper-voice;piper-voice" `
             --collect-all faster_whisper `
             --collect-all piper `
+            --collect-data piper `
             --collect-binaries piper `
             --collect-all onnxruntime `
             --collect-all SimConnect `
