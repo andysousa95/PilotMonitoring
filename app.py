@@ -41,7 +41,7 @@ try:
     logger.addHandler(_diag_handler)
     logger.info("=" * 72)
     logger.info("INICIALIZACAO DO COPILOTO")
-    logger.info("VERSAO FCU-5 (ESTAVEL)")
+    logger.info("VERSAO FCU-6 (PIPER + ALIASES FLAPS)")
     logger.info("Diretorio de diagnostico: %s", base_log_dir)
     logger.info("Executavel: %s", sys.executable)
     logger.info("Arquivo-fonte: %s", os.path.abspath(__file__))
@@ -167,33 +167,34 @@ except Exception as e:
     )
     sys.exit(1)
 
-# Carrega Piper TTS apenas fora do .exe congelado para evitar crash nativo in-process
+# Carrega Piper TTS (funciona tanto em .py quanto no .exe quando piper-voice esta disponivel)
 piper_voice = None
-if not IS_FROZEN:
-    try:
-        from piper.voice import PiperVoice
+try:
+    from piper.voice import PiperVoice
 
-        if os.path.exists(PIPER_DIR):
-            for f in os.listdir(PIPER_DIR):
-                if f.endswith(".onnx"):
-                    caminho_onnx = os.path.join(PIPER_DIR, f)
-                    caminho_json = caminho_onnx + ".json"
-                    if os.path.exists(caminho_json):
-                        piper_voice = PiperVoice.load(
-                            caminho_onnx, config_path=caminho_json
-                        )
-                    else:
-                        piper_voice = PiperVoice.load(caminho_onnx)
-                    break
-    except Exception as e:
-        logger.warning("Aviso: Piper TTS não carregado (%s)", e)
+    logger.info("Verificando diretorio Piper: %s (existe=%s)", PIPER_DIR, os.path.exists(PIPER_DIR))
+    if os.path.exists(PIPER_DIR):
+        for f in sorted(os.listdir(PIPER_DIR)):
+            if f.endswith(".onnx"):
+                caminho_onnx = os.path.join(PIPER_DIR, f)
+                caminho_json = caminho_onnx + ".json"
+                if os.path.exists(caminho_json):
+                    piper_voice = PiperVoice.load(
+                        caminho_onnx, config_path=caminho_json
+                    )
+                else:
+                    piper_voice = PiperVoice.load(caminho_onnx)
+                logger.info("Piper TTS carregado com sucesso: %s", caminho_onnx)
+                break
+except Exception as e:
+    logger.warning("Aviso: Piper TTS não carregado (%s); usando fallback se necessario", e)
 
 AVIATION_PROMPT = (
     "Airbus A320 cockpit preparation checklist, before start checklist, after"
     " start checklist, taxi checklist, line-up checklist, approach checklist,"
-    " landing checklist, after landing checklist, parking checklist, flaps,"
-    " spoilers, push and start, set heading, set altitude, set flight level,"
-    " set speed, knots, feet, ft."
+    " landing checklist, after landing checklist, parking checklist, flaps zero,"
+    " flaps one, flaps two, flaps three, flaps full, spoilers, push and start,"
+    " set heading, set altitude, set flight level, set speed, knots, feet, ft."
 )
 
 audio_queue = queue.Queue()
@@ -544,7 +545,7 @@ def falar_tts_piper_sincrono(texto):
         return
     with audio_lock:
         texto_voz = numero_para_fraseologia(texto)
-        if piper_voice is not None and not IS_FROZEN:
+        if piper_voice is not None:
             try:
                 chunks = [
                     chunk.audio_float_array
@@ -1026,22 +1027,64 @@ def tratar_comando_voz(texto):
         iniciar_checklist(checklist_alvo)
         return
 
-    # --- COMANDOS DE OPERAÇÃO ---
+    # --- COMANDOS DE OPERAÇÃO (COM ALIASES FONETICOS DO WHISPER) ---
+    alias_flaps_zero = (
+        "flaps zero",
+        "flaps up",
+        "claps zero",
+        "collapse zero",
+        "flaps hero",
+        "flapsiro",
+    )
+    alias_flaps_one = (
+        "flaps one",
+        "flaps 1",
+        "flaps won",
+        "claps one",
+        "claps 1",
+    )
+    alias_flaps_two = (
+        "flaps two",
+        "flaps 2",
+        "flaps to",
+        "flaps too",
+        "flaps tune",
+        "claps two",
+        "claps 2",
+    )
+    alias_flaps_three = (
+        "flaps three",
+        "flaps 3",
+        "flaps tree",
+        "claps three",
+        "claps 3",
+    )
+    alias_flaps_full = (
+        "flaps full",
+        "flaps who",
+        "flaps hoo",
+        "flaps fu",
+        "flaps boom",
+        "collapse fu",
+        "collapse soon",
+        "claps full",
+    )
+
     if "push and start" in texto_sem_ponto or "push start" in texto_sem_ponto:
         log_e_falar("Push and start authorized.")
     elif "pack one on" in texto_sem_ponto or "pack 1 on" in texto_sem_ponto:
         log_e_falar("Pack one on, check.")
     elif "pack two on" in texto_sem_ponto or "pack 2 on" in texto_sem_ponto:
         log_e_falar("Pack two on, check.")
-    elif "flaps zero" in texto_sem_ponto or "flaps up" in texto_sem_ponto:
+    elif any(a in texto_sem_ponto for a in alias_flaps_zero):
         aplicar_flaps(0, "Speed check, flaps zero.", "Flaps 0")
-    elif "flaps one" in texto_sem_ponto or "flaps 1" in texto_sem_ponto:
+    elif any(a in texto_sem_ponto for a in alias_flaps_one):
         aplicar_flaps(1, "Speed check, flaps 1.", "Flaps 1")
-    elif "flaps two" in texto_sem_ponto or "flaps 2" in texto_sem_ponto:
+    elif any(a in texto_sem_ponto for a in alias_flaps_two):
         aplicar_flaps(2, "Speed check, flaps 2.", "Flaps 2")
-    elif "flaps three" in texto_sem_ponto or "flaps 3" in texto_sem_ponto:
+    elif any(a in texto_sem_ponto for a in alias_flaps_three):
         aplicar_flaps(3, "Speed check, flaps 3.", "Flaps 3")
-    elif "flaps full" in texto_sem_ponto:
+    elif any(a in texto_sem_ponto for a in alias_flaps_full):
         aplicar_flaps(4, "Speed check, flaps full.", "Flaps full")
     elif "arm spoilers" in texto_sem_ponto or "armar spoilers" in texto_sem_ponto:
         log_e_falar("Spoilers armed.")
